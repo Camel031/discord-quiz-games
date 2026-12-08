@@ -1,0 +1,8 @@
+[
+  {"key": "universities", "title": "全台大專校院", "path": "/universities/", "ready": true},
+  {"key": "highschools", "title": "各地高中", "path": "/highschools/", "ready": false},
+  {"key": "world", "title": "世界地圖", "path": "/world/", "ready": false},
+  {"key": "capitals", "title": "各國首都", "path": "/capitals/", "ready": false},
+  {"key": "livehouses", "title": "全台 live house", "path": "/livehouses/", "ready": true},
+  {"key": "festivals", "title": "全台音樂祭", "path": "/festivals/", "ready": true}
+]
