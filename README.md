@@ -168,7 +168,7 @@ bot 自己提供的地圖遊戲，玩法跟 cchsu.tw 的遊戲一樣：在地圖
 
 - 加簡稱：編輯 `data/university_aliases.json`。
 - 修正座標：編輯 `data/coord_overrides.json`，每一筆都要寫來源。
-- 改完重新產生 `games/universities/schools.json`：
+- 改完重新產生 `games/universities/answers.json` 和 `public.json`：
 
 ```bash
 cd ~/code/Game && .venv/bin/python tools/build_universities.py
@@ -190,7 +190,7 @@ bot 自己提供的地圖遊戲，題目是台灣的 live house、大型演出�
 - 玩法：全名、簡稱、英文名都可以，忽略空白和大小寫，台和臺視為相同。常見的短名會自動接受，不必列在名單裡：去掉「Live House」「展演空間」「酒吧」「咖啡館」等字尾、去掉開頭的縣市名，以及中英文並列名稱的其中一半，例如 `大巨蛋`（臺北大巨蛋）、`左輪手槍`（Revolver 左輪手槍）。兩個以上場地共用的短名，或會讓提示直接洩題的短名，不算答案。答對 1 分，沒有 Bonus 題。地圖上的點依類型分色也分形狀（Live house 圓、大型場館菱形、巨蛋體育館方、酒吧咖啡廳三角），空心是待答，實心是已找到。金門縣有一間場地，畫在左上角的小框裡；放大地圖後小框會淡出，縮回全台就看得到。
 - 連鎖分店：兩間以上分店的品牌，要把品牌和分店一起打，例如 `LegacyTera`、`Legacy Tera`、`Legacy台中`、`Clash 高雄`，有沒有空白、中英混寫都可以。目前有三個這種品牌：Legacy、Clash（高雄、新北）、LIVE WAREHOUSE（大庫、小庫；單打 `大庫`、`小庫` 也算）。只打品牌名（例如 `Legacy`）不算答案，頁面會提示「請打分店名，例如 LegacyMAX」，回給 bot 的狀態是 `wrong`。品牌只有一間店時，品牌名直接算。
 - 提示：點地圖上還沒答出的點，越點越多，順序是類型與地區、第一個字與字數、地址（到門牌號），提示不扣分。臺北一帶很密，同一棟建築的場地會在放大時排成小圓環，雙北和臺北市的快速切換按鈕可以直接放大到市區。
-- 資料檔：`games/livehouses/livehouses.json` 由 `tools/build_livehouses.py` 從 `data/review/livehouses.csv`（只收 `keep` 為 `Y` 的列）和 `data/livehouse_coords.json` 產生，不要手動編輯。名單還沒有經過審核，審完後重新執行建置即可更新遊戲：
+- 資料檔：`games/livehouses/answers.json` 和 `public.json` 由 `tools/build_livehouses.py` 從 `data/review/livehouses.csv`（只收 `keep` 為 `Y` 的列）和 `data/livehouse_coords.json` 產生，不要手動編輯。名單還沒有經過審核，審完後重新執行建置即可更新遊戲：
 
 ```
 cd ~/code/Game && .venv/bin/python tools/build_livehouses.py
@@ -226,7 +226,7 @@ bot 自己提供的地圖遊戲，題目是歷年在台灣辦過的音樂祭，�
 - 題目與 Bonus：編輯 `data/review/festivals.csv`。`keep` 為 `Y` 是正式題，`N` 是 Bonus 題。欄位說明見下面「名單審核」一節。
 - 別名：編輯 `data/festival_aliases.csv`，見下面「別名清單」。
 - 座標：編輯 `data/festival_coords.json`。新增音樂祭時這裡也要補一筆，沒有座標的話建置會報錯。
-- 改完重新產生 `games/festivals/festivals.json`：
+- 改完重新產生 `games/festivals/answers.json` 和 `public.json`：
 
 ```bash
 cd ~/code/Game && .venv/bin/python tools/build_festivals.py
@@ -241,7 +241,7 @@ cd ~/code/Game && .venv/bin/python tools/build_festivals.py
 - `festival_aliases.csv` 裡的 `id` 都要存在於 `festivals.csv`。
 - 檔案本身讀得進來：CSV 沒有存成 UTF-8（例如 Excel 選了一般的 CSV），或 `festival_coords.json` 有 JSON 語法錯誤（例如多一個逗號）、最外層不是物件時，錯誤訊息開頭會寫出檔名；CSV 的訊息還會提醒改選「CSV UTF-8（逗號分隔）」。
 
-成功時會印出被移掉的歧義答案（沒有的話印 `no ambiguous answers`）和總數，例如 `wrote 117 festivals (99 regular, 18 bonus)`。改了 CSV 或座標卻沒重新建置的話，`tests/test_festivals.py` 會失敗，因為它會檢查 `festivals.json` 和重新建置的結果一致。
+成功時會印出被移掉的歧義答案（沒有的話印 `no ambiguous answers`）和總數，例如 `wrote 117 festivals (99 regular, 18 bonus)`。改了 CSV 或座標卻沒重新建置的話，`tests/test_festivals.py` 會失敗，因為它會檢查 `answers.json` 和重新建置的結果一致。
 
 ### 手環圖片
 

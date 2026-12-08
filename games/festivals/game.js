@@ -5,7 +5,7 @@
   const GAME = 'festivals';
   const REGULAR_POINTS = 1;
   const BONUS_POINTS = 2;
-  // What each of the three hints in festivals.json says, in the order they are shown.
+  // What each of the three hints in answers.json says, in the order they are shown.
   const HINT_LABELS = ['年份與類型', '第一個字與字數', '場地'];
   const REGIONS = [
     { key: 'all', label: '全台', counties: null },
@@ -946,9 +946,9 @@
   async function init() {
     bindUi();
     try {
-      const [rows, topo] = await Promise.all([loadJson('festivals.json'), loadJson('counties-10t.json')]);
+      const [rows, topo] = await Promise.all([loadJson('answers.json'), loadJson('counties-10t.json')]);
       if (!Array.isArray(rows) || !rows.some((f) => !f.bonus)) {
-        const err = new Error('festivals.json has no regular festivals');
+        const err = new Error('answers.json has no regular festivals');
         console.error('[game] nothing to play', err);
         showLoadProblem('名單是空的，目前沒有可以作答的音樂祭。', false);
         rejectReady(err);

@@ -1,0 +1,1146 @@
+[
+ {
+  "id": "LH-C-001",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺中市",
+  "lat": 24.1766372,
+  "lon": 120.6232211
+ },
+ {
+  "id": "LH-C-002",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺中市",
+  "lat": 24.1397402,
+  "lon": 120.6811917
+ },
+ {
+  "id": "LH-C-003",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺中市",
+  "lat": 24.1466427,
+  "lon": 120.6776383
+ },
+ {
+  "id": "LH-C-004",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺中市",
+  "lat": 24.1766372,
+  "lon": 120.6232211
+ },
+ {
+  "id": "LH-C-005",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "彰化縣",
+  "lat": 24.0775573,
+  "lon": 120.5375254
+ },
+ {
+  "id": "LH-C-006",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "金門縣",
+  "lat": 24.437948,
+  "lon": 118.40807
+ },
+ {
+  "id": "LH-C-007",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "苗栗縣",
+  "lat": 24.686533,
+  "lon": 120.91266
+ },
+ {
+  "id": "LH-C-008",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "花蓮縣",
+  "lat": 23.9747002,
+  "lon": 121.609638
+ },
+ {
+  "id": "LH-C-009",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "花蓮縣",
+  "lat": 23.9824634,
+  "lon": 121.6067072
+ },
+ {
+  "id": "LH-C-010",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺中市",
+  "lat": 24.1998776,
+  "lon": 120.6856415
+ },
+ {
+  "id": "LH-C-011",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "花蓮縣",
+  "lat": 23.990856,
+  "lon": 121.6038284
+ },
+ {
+  "id": "LH-C-012",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "花蓮縣",
+  "lat": 23.9787444,
+  "lon": 121.6059476
+ },
+ {
+  "id": "LH-C-013",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "彰化縣",
+  "lat": 24.0768285,
+  "lon": 120.5459539
+ },
+ {
+  "id": "LH-C-014",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1453142,
+  "lon": 120.6641617
+ },
+ {
+  "id": "LH-C-015",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1468999,
+  "lon": 120.6674259
+ },
+ {
+  "id": "LH-C-016",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1427744,
+  "lon": 120.676125
+ },
+ {
+  "id": "LH-C-017",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1396746,
+  "lon": 120.6804157
+ },
+ {
+  "id": "LH-C-018",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1766845,
+  "lon": 120.622158
+ },
+ {
+  "id": "LH-C-019",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1534668,
+  "lon": 120.6626549
+ },
+ {
+  "id": "LH-C-020",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.154146,
+  "lon": 120.6575052
+ },
+ {
+  "id": "LH-C-021",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "澎湖縣",
+  "lat": 23.5682507,
+  "lon": 119.5758655
+ },
+ {
+  "id": "LH-G-001",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "基隆市",
+  "lat": 25.1407642,
+  "lon": 121.7582518
+ },
+ {
+  "id": "LH-G-002",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "桃園市",
+  "lat": 24.9582266,
+  "lon": 121.2175488
+ },
+ {
+  "id": "LH-G-003",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "新竹縣",
+  "lat": 24.8225517,
+  "lon": 121.0300956
+ },
+ {
+  "id": "LH-G-004",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "新竹縣",
+  "lat": 24.8195653,
+  "lon": 121.0205486
+ },
+ {
+  "id": "LH-G-005",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺東縣",
+  "lat": 22.874155,
+  "lon": 121.22636
+ },
+ {
+  "id": "LH-G-006",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.143931,
+  "lon": 121.49784
+ },
+ {
+  "id": "LH-G-007",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0418185,
+  "lon": 121.5443819
+ },
+ {
+  "id": "LH-G-008",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0520089,
+  "lon": 121.5458364
+ },
+ {
+  "id": "LH-G-009",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0281414,
+  "lon": 121.5658279
+ },
+ {
+  "id": "LH-G-010",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0221066,
+  "lon": 121.5273496
+ },
+ {
+  "id": "LH-G-011",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0415825,
+  "lon": 121.5547565
+ },
+ {
+  "id": "LH-N-001",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0450055,
+  "lon": 121.5294132
+ },
+ {
+  "id": "LH-N-002",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0360015,
+  "lon": 121.5673635
+ },
+ {
+  "id": "LH-N-003",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0450535,
+  "lon": 121.5056957
+ },
+ {
+  "id": "LH-N-004",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0527147,
+  "lon": 121.5984226
+ },
+ {
+  "id": "LH-N-005",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0527147,
+  "lon": 121.5984226
+ },
+ {
+  "id": "LH-N-006",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0107819,
+  "lon": 121.5366719
+ },
+ {
+  "id": "LH-N-007",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0342656,
+  "lon": 121.5174376
+ },
+ {
+  "id": "LH-N-008",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.020462,
+  "lon": 121.5336634
+ },
+ {
+  "id": "LH-N-009",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0134308,
+  "lon": 121.530543
+ },
+ {
+  "id": "LH-N-010",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0421736,
+  "lon": 121.5060809
+ },
+ {
+  "id": "LH-N-011",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0427841,
+  "lon": 121.5074677
+ },
+ {
+  "id": "LH-N-012",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0451854,
+  "lon": 121.5311102
+ },
+ {
+  "id": "LH-N-013",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0356567,
+  "lon": 121.566204
+ },
+ {
+  "id": "LH-N-014",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0468857,
+  "lon": 121.5826121
+ },
+ {
+  "id": "LH-N-015",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0433762,
+  "lon": 121.5575202
+ },
+ {
+  "id": "LH-N-016",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0444023,
+  "lon": 121.5384995
+ },
+ {
+  "id": "LH-N-017",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0461401,
+  "lon": 121.5441232
+ },
+ {
+  "id": "LH-N-018",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0392181,
+  "lon": 121.5222283
+ },
+ {
+  "id": "LH-N-019",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0457422,
+  "lon": 121.5055191
+ },
+ {
+  "id": "LH-N-020",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.035952,
+  "lon": 121.5246393
+ },
+ {
+  "id": "LH-N-021",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0435439,
+  "lon": 121.5574917
+ },
+ {
+  "id": "LH-N-022",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0517464,
+  "lon": 121.5379105
+ },
+ {
+  "id": "LH-N-023",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0476449,
+  "lon": 121.5537228
+ },
+ {
+  "id": "LH-N-024",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0151009,
+  "lon": 121.5359728
+ },
+ {
+  "id": "LH-N-025",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0300271,
+  "lon": 121.5199764
+ },
+ {
+  "id": "LH-N-026",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0445207,
+  "lon": 121.5080357
+ },
+ {
+  "id": "LH-N-027",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0445366,
+  "lon": 121.5113726
+ },
+ {
+  "id": "LH-N-028",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0527147,
+  "lon": 121.5984226
+ },
+ {
+  "id": "LH-N-029",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0288926,
+  "lon": 121.5256402
+ },
+ {
+  "id": "LH-N-030",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0501254,
+  "lon": 121.5254376
+ },
+ {
+  "id": "LH-N-031",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0819718,
+  "lon": 121.5928971
+ },
+ {
+  "id": "LH-N-032",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "新北市",
+  "lat": 25.0162529,
+  "lon": 121.4744844
+ },
+ {
+  "id": "LH-N-033",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "新北市",
+  "lat": 25.0578624,
+  "lon": 121.4991362
+ },
+ {
+  "id": "LH-N-034",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "新北市",
+  "lat": 24.9725127,
+  "lon": 121.5305511
+ },
+ {
+  "id": "LH-N-035",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "新北市",
+  "lat": 25.08182,
+  "lon": 121.4811007
+ },
+ {
+  "id": "LH-N-036",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "桃園市",
+  "lat": 24.9912645,
+  "lon": 121.3020957
+ },
+ {
+  "id": "LH-N-037",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "新竹市",
+  "lat": 24.8007509,
+  "lon": 120.9768483
+ },
+ {
+  "id": "LH-N-038",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "新竹市",
+  "lat": 24.8018249,
+  "lon": 120.9687306
+ },
+ {
+  "id": "LH-N-039",
+  "category": "large_venue",
+  "category_label": "大型演出場館",
+  "city": "臺北市",
+  "lat": 25.0506985,
+  "lon": 121.5501221
+ },
+ {
+  "id": "LH-N-040",
+  "category": "large_venue",
+  "category_label": "大型演出場館",
+  "city": "臺北市",
+  "lat": 25.0516338,
+  "lon": 121.5993892
+ },
+ {
+  "id": "LH-N-041",
+  "category": "large_venue",
+  "category_label": "大型演出場館",
+  "city": "新北市",
+  "lat": 25.0597821,
+  "lon": 121.4494133
+ },
+ {
+  "id": "LH-N-042",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.0424051,
+  "lon": 121.5595809
+ },
+ {
+  "id": "LH-N-043",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.0335834,
+  "lon": 121.56077
+ },
+ {
+  "id": "LH-N-044",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.0563626,
+  "lon": 121.617342
+ },
+ {
+  "id": "LH-N-045",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "桃園市",
+  "lat": 25.0344562,
+  "lon": 121.3835369
+ },
+ {
+  "id": "LH-N-046",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "新北市",
+  "lat": 25.0648936,
+  "lon": 121.4476357
+ },
+ {
+  "id": "LH-N-047",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "桃園市",
+  "lat": 25.0009753,
+  "lon": 121.2003927
+ },
+ {
+  "id": "LH-N-048",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "桃園市",
+  "lat": 25.0031764,
+  "lon": 121.2004892
+ },
+ {
+  "id": "LH-N-049",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "新北市",
+  "lat": 25.0408386,
+  "lon": 121.4517008
+ },
+ {
+  "id": "LH-N-050",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.0151009,
+  "lon": 121.5359728
+ },
+ {
+  "id": "LH-N-051",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.0207433,
+  "lon": 121.5466848
+ },
+ {
+  "id": "LH-N-052",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.1162216,
+  "lon": 121.536529
+ },
+ {
+  "id": "LH-N-053",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "臺北市",
+  "lat": 25.0399868,
+  "lon": 121.5602911
+ },
+ {
+  "id": "LH-N-054",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0618017,
+  "lon": 121.5254269
+ },
+ {
+  "id": "LH-N-055",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0214096,
+  "lon": 121.5276597
+ },
+ {
+  "id": "LH-N-056",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0579464,
+  "lon": 121.5479281
+ },
+ {
+  "id": "LH-N-057",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0260688,
+  "lon": 121.5501928
+ },
+ {
+  "id": "LH-N-058",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.021409,
+  "lon": 121.5276986
+ },
+ {
+  "id": "LH-N-059",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.047678,
+  "lon": 121.534572
+ },
+ {
+  "id": "LH-N-060",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0516334,
+  "lon": 121.5364137
+ },
+ {
+  "id": "LH-N-061",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0361183,
+  "lon": 121.4995112
+ },
+ {
+  "id": "LH-N-062",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0573432,
+  "lon": 121.5098301
+ },
+ {
+  "id": "LH-N-063",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0454023,
+  "lon": 121.5032669
+ },
+ {
+  "id": "LH-N-064",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0343934,
+  "lon": 121.5566692
+ },
+ {
+  "id": "LH-N-065",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.1364166,
+  "lon": 121.5112838
+ },
+ {
+  "id": "LH-S-001",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6183516,
+  "lon": 120.2858955
+ },
+ {
+  "id": "LH-S-002",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6308694,
+  "lon": 120.296442
+ },
+ {
+  "id": "LH-S-003",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6352393,
+  "lon": 120.3026099
+ },
+ {
+  "id": "LH-S-004",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6160456,
+  "lon": 120.2924343
+ },
+ {
+  "id": "LH-S-005",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6215159,
+  "lon": 120.3516897
+ },
+ {
+  "id": "LH-S-006",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺南市",
+  "lat": 22.9970216,
+  "lon": 120.2003493
+ },
+ {
+  "id": "LH-S-007",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺南市",
+  "lat": 22.999129,
+  "lon": 120.21273
+ },
+ {
+  "id": "LH-S-008",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺南市",
+  "lat": 22.9994376,
+  "lon": 120.1946438
+ },
+ {
+  "id": "LH-S-009",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "嘉義市",
+  "lat": 23.4796272,
+  "lon": 120.456738
+ },
+ {
+  "id": "LH-S-010",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "屏東縣",
+  "lat": 22.6790859,
+  "lon": 120.4820499
+ },
+ {
+  "id": "LH-S-011",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "屏東縣",
+  "lat": 22.6727851,
+  "lon": 120.4928365
+ },
+ {
+  "id": "LH-S-012",
+  "category": "large_venue",
+  "category_label": "大型演出場館",
+  "city": "高雄市",
+  "lat": 22.6179971,
+  "lon": 120.2885824
+ },
+ {
+  "id": "LH-S-013",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "高雄市",
+  "lat": 22.6686073,
+  "lon": 120.3019101
+ },
+ {
+  "id": "LH-S-014",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "高雄市",
+  "lat": 22.7028535,
+  "lon": 120.2936331
+ },
+ {
+  "id": "LH-S-015",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "高雄市",
+  "lat": 22.7587723,
+  "lon": 120.3136401
+ },
+ {
+  "id": "LH-S-016",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6234647,
+  "lon": 120.2804866
+ },
+ {
+  "id": "LH-S-017",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6270135,
+  "lon": 120.313418
+ },
+ {
+  "id": "LH-S-018",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6303667,
+  "lon": 120.2996241
+ },
+ {
+  "id": "LH-S-019",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6285502,
+  "lon": 120.2970505
+ },
+ {
+  "id": "LH-S-020",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6460191,
+  "lon": 120.2977607
+ },
+ {
+  "id": "LH-S-021",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6179971,
+  "lon": 120.2885824
+ },
+ {
+  "id": "LH-S-022",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6179971,
+  "lon": 120.2885824
+ },
+ {
+  "id": "LH-S-023",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6332679,
+  "lon": 120.2999395
+ },
+ {
+  "id": "LH-S-024",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6328849,
+  "lon": 120.3167773
+ },
+ {
+  "id": "LH-S-025",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "高雄市",
+  "lat": 22.6176953,
+  "lon": 120.2965481
+ },
+ {
+  "id": "LH-S-026",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺南市",
+  "lat": 22.9817998,
+  "lon": 120.1877753
+ },
+ {
+  "id": "LH-S-027",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺南市",
+  "lat": 22.998893,
+  "lon": 120.20764
+ },
+ {
+  "id": "LH-S-028",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺南市",
+  "lat": 22.9910696,
+  "lon": 120.197583
+ },
+ {
+  "id": "LH-S-029",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺南市",
+  "lat": 23.001654,
+  "lon": 120.1941534
+ },
+ {
+  "id": "LH-S-030",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺南市",
+  "lat": 22.998893,
+  "lon": 120.20764
+ },
+ {
+  "id": "LH-S-031",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "嘉義市",
+  "lat": 23.4482069,
+  "lon": 120.4416152
+ },
+ {
+  "id": "LH-S-032",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "嘉義市",
+  "lat": 23.4769411,
+  "lon": 120.4256284
+ },
+ {
+  "id": "LH-S-033",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "屏東縣",
+  "lat": 22.6733761,
+  "lon": 120.490242
+ },
+ {
+  "id": "LH-S-034",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "屏東縣",
+  "lat": 22.0028432,
+  "lon": 120.7417443
+ },
+ {
+  "id": "LH-S-035",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "屏東縣",
+  "lat": 21.9616804,
+  "lon": 120.7622
+ },
+ {
+  "id": "LH-U-101",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "高雄市",
+  "lat": 22.6078119,
+  "lon": 120.2984642
+ },
+ {
+  "id": "LH-U-102",
+  "category": "arena",
+  "category_label": "體育館、巨蛋或展覽館",
+  "city": "桃園市",
+  "lat": 24.9951325,
+  "lon": 121.3230549
+ },
+ {
+  "id": "LH-U-110",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "桃園市",
+  "lat": 24.9555438,
+  "lon": 121.2230722
+ },
+ {
+  "id": "LH-U-111",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺南市",
+  "lat": 22.9873281,
+  "lon": 120.216586
+ },
+ {
+  "id": "LH-U-112",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺北市",
+  "lat": 25.0394861,
+  "lon": 121.5497145
+ },
+ {
+  "id": "LH-U-130",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0506354,
+  "lon": 121.5823339
+ },
+ {
+  "id": "LH-U-131",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6323805,
+  "lon": 120.2999962
+ },
+ {
+  "id": "LH-U-132",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0527147,
+  "lon": 121.5984226
+ },
+ {
+  "id": "LH-U-133",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "高雄市",
+  "lat": 22.6183516,
+  "lon": 120.2858955
+ },
+ {
+  "id": "LH-U-134",
+  "category": "bar",
+  "category_label": "有固定演出的酒吧或咖啡廳",
+  "city": "臺中市",
+  "lat": 24.1422662,
+  "lon": 120.6780977
+ },
+ {
+  "id": "LH-U-135",
+  "category": "livehouse",
+  "category_label": "Live house",
+  "city": "臺北市",
+  "lat": 25.0180252,
+  "lon": 121.5402219
+ }
+]

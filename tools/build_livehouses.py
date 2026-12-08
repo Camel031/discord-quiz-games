@@ -1,4 +1,4 @@
-"""Build games/livehouses/livehouses.json from the reviewed live house list and the coordinates.
+"""Build games/livehouses/answers.json and public.json from the reviewed live house list and the coordinates.
 
 Usage (from the project root):
     python3.11 tools/build_livehouses.py
@@ -63,13 +63,15 @@ from tools.build_festivals import (  # noqa: E402
     _split_items,
 )
 from tools.build_universities import load_counties, point_in_rings  # noqa: E402
+from tools.public_data import write_public  # noqa: E402
 
 __all__ = ["BuildError", "BuildResult", "build", "build_with_report", "find_district", "main", "make_hints"]
 
 LIVEHOUSES_CSV = ROOT / "data/review/livehouses.csv"
 COORDS_JSON = ROOT / "data/livehouse_coords.json"
 COUNTIES_JSON = ROOT / "games/universities/counties-10t.json"
-OUT_JSON = ROOT / "games/livehouses/livehouses.json"
+OUT_ANSWERS = ROOT / "games/livehouses/answers.json"
+OUT_PUBLIC = ROOT / "games/livehouses/public.json"
 
 # The columns of the CSV that the build reads (the others are reviewer notes).
 LIVEHOUSE_FIELDS = ("id", "name", "aliases", "brand", "branch", "category", "city", "address", "keep")
@@ -412,7 +414,7 @@ def build(
     coords_json: Path = COORDS_JSON,
     counties_json: Path = COUNTIES_JSON,
 ) -> dict[str, Any]:
-    """The content of livehouses.json: {"venues": [...], "brands": {...}}."""
+    """The content of answers.json: {"venues": [...], "brands": {...}}."""
     result = build_with_report(livehouses_csv=livehouses_csv, coords_json=coords_json, counties_json=counties_json)
     return {"venues": result.venues, "brands": result.brands}
 
@@ -421,11 +423,12 @@ def build(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build games/livehouses/livehouses.json.")
+    parser = argparse.ArgumentParser(description="Build games/livehouses/answers.json and public.json.")
     parser.add_argument("--livehouses", type=Path, default=LIVEHOUSES_CSV, help="reviewed live house list (CSV)")
     parser.add_argument("--coords", type=Path, default=COORDS_JSON, help="coordinates (JSON)")
     parser.add_argument("--counties", type=Path, default=COUNTIES_JSON, help="county borders (TopoJSON)")
-    parser.add_argument("--out", type=Path, default=OUT_JSON, help="file to write")
+    parser.add_argument("--out", type=Path, default=OUT_ANSWERS, help="answers file to write")
+    parser.add_argument("--public-out", type=Path, default=OUT_PUBLIC, help="public file to write")
     args = parser.parse_args(argv)
 
     try:
@@ -444,6 +447,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     content = {"venues": result.venues, "brands": result.brands}
     args.out.write_text(json.dumps(content, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    write_public("livehouses", content, args.public_out)
 
     names = {venue["id"]: venue["name"] for venue in result.venues}
     print(f"derived {result.derived} short answer(s); dropped {len(result.derived_dropped)} derived answer(s) as ambiguous")

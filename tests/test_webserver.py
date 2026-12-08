@@ -12,7 +12,7 @@ def test_serves_university_game_and_data() -> None:
         async with TestClient(TestServer(make_app())) as client:
             home = await client.get("/", allow_redirects=False)
             index = await client.get("/universities/")
-            data = await client.get("/universities/schools.json")
+            data = await client.get("/universities/answers.json")
             missing = await client.get("/universities/nope.json")
             return home.status, await home.text(), index.status, data.status, missing.status
 
@@ -28,7 +28,7 @@ def test_serves_festival_game_and_data() -> None:
     async def scenario() -> tuple[int, int]:
         async with TestClient(TestServer(make_app())) as client:
             index = await client.get("/festivals/")
-            data = await client.get("/festivals/festivals.json")
+            data = await client.get("/festivals/answers.json")
             return index.status, data.status
 
     index_status, data_status = asyncio.run(scenario())
@@ -41,7 +41,7 @@ def test_serves_livehouse_game_and_data() -> None:
         async with TestClient(TestServer(make_app())) as client:
             index = await client.get("/livehouses/")
             script = await client.get("/livehouses/game.js")
-            data = await client.get("/livehouses/livehouses.json")
+            data = await client.get("/livehouses/answers.json")
             return index.status, script.status, data.status
 
     assert asyncio.run(scenario()) == (200, 200, 200)

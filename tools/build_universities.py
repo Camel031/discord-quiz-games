@@ -1,4 +1,4 @@
-"""Build games/universities/schools.json from the MOE directory and Wikidata coordinates.
+"""Build games/universities/answers.json and public.json from the MOE directory and Wikidata coordinates.
 
 Usage (from the project root):
     python3.11 tools/build_universities.py
@@ -25,13 +25,15 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from textnorm import norm  # noqa: E402
+from tools.public_data import write_public  # noqa: E402
 
 MOE_CSV = ROOT / "data/raw/moe_u1_114.csv"
 WIKIDATA_JSON = ROOT / "data/raw/wikidata_higher_ed_tw.json"
 OVERRIDES_JSON = ROOT / "data/coord_overrides.json"
 ALIASES_JSON = ROOT / "data/university_aliases.json"
 COUNTIES_JSON = ROOT / "games/universities/counties-10t.json"
-OUT_JSON = ROOT / "games/universities/schools.json"
+OUT_ANSWERS = ROOT / "games/universities/answers.json"
+OUT_PUBLIC = ROOT / "games/universities/public.json"
 
 # (suffix, category, extra alias suffixes added to the stem). Checked in order.
 SUFFIX_RULES: list[tuple[str, str, tuple[str, ...]]] = [
@@ -205,11 +207,12 @@ def build() -> list[dict[str, object]]:
 
 def main() -> None:
     schools = build()
-    OUT_JSON.write_text(json.dumps(schools, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    OUT_ANSWERS.write_text(json.dumps(schools, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    write_public("universities", schools, OUT_PUBLIC)
     counts = defaultdict(int)
     for s in schools:
         counts[s["category"]] += 1
-    print(f"wrote {len(schools)} schools to {OUT_JSON.relative_to(ROOT)}: {dict(counts)}", file=sys.stderr)
+    print(f"wrote {len(schools)} schools to {OUT_ANSWERS.relative_to(ROOT)} and {OUT_PUBLIC.relative_to(ROOT)}: {dict(counts)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from tools.build_universities import (
-    OUT_JSON,
+    OUT_ANSWERS,
     build,
     build_alias_map,
     categorize,
@@ -13,7 +13,7 @@ from tools.build_universities import (
     norm,
 )
 
-SCHOOLS = json.loads(Path(OUT_JSON).read_text(encoding="utf-8"))
+SCHOOLS = json.loads(Path(OUT_ANSWERS).read_text(encoding="utf-8"))
 
 
 def owner_of(alias: str) -> list[str]:

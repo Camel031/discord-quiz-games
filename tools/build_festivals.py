@@ -1,4 +1,4 @@
-"""Build games/festivals/festivals.json from the reviewed festival list, the alias list and the coordinates.
+"""Build games/festivals/answers.json and public.json from the reviewed festival list, the alias list and the coordinates.
 
 Usage (from the project root):
     python3.11 tools/build_festivals.py
@@ -55,6 +55,7 @@ from scores import parse_guesses  # noqa: E402
 from textnorm import norm  # noqa: E402
 from tools.aliases import FESTIVAL_RULES, derive_aliases  # noqa: E402
 from tools.build_universities import load_counties, point_in_rings  # noqa: E402
+from tools.public_data import write_public  # noqa: E402
 
 FESTIVALS_CSV = ROOT / "data/review/festivals.csv"
 ALIASES_CSV = ROOT / "data/festival_aliases.csv"
@@ -62,8 +63,9 @@ COORDS_JSON = ROOT / "data/festival_coords.json"
 COUNTIES_JSON = ROOT / "games/universities/counties-10t.json"
 IMAGES_JSON = ROOT / "data/festival_images.json"
 IMAGES_DIR = ROOT / "games/festivals/img"
-OUT_JSON = ROOT / "games/festivals/festivals.json"
-# Where the page finds an image, relative to games/festivals/ (the folder of festivals.json).
+OUT_ANSWERS = ROOT / "games/festivals/answers.json"
+OUT_PUBLIC = ROOT / "games/festivals/public.json"
+# Where the page finds an image, relative to games/festivals/ (the folder of answers.json).
 IMAGE_URL_DIR = "img"
 IMAGE_KINDS = ("kv", "wristband")
 
@@ -468,14 +470,15 @@ def _shown(path: Path) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build games/festivals/festivals.json.")
+    parser = argparse.ArgumentParser(description="Build games/festivals/answers.json and public.json.")
     parser.add_argument("--festivals", type=Path, default=FESTIVALS_CSV, help="reviewed festival list (CSV)")
     parser.add_argument("--aliases", type=Path, default=ALIASES_CSV, help="reviewed extra aliases (CSV)")
     parser.add_argument("--coords", type=Path, default=COORDS_JSON, help="coordinates (JSON)")
     parser.add_argument("--counties", type=Path, default=COUNTIES_JSON, help="county borders (TopoJSON)")
     parser.add_argument("--images", type=Path, default=IMAGES_JSON, help="wristband image records (JSON)")
     parser.add_argument("--images-dir", type=Path, default=IMAGES_DIR, help="folder of the <id>.webp wristband images")
-    parser.add_argument("--out", type=Path, default=OUT_JSON, help="file to write")
+    parser.add_argument("--out", type=Path, default=OUT_ANSWERS, help="answers file to write")
+    parser.add_argument("--public-out", type=Path, default=OUT_PUBLIC, help="public file to write")
     args = parser.parse_args(argv)
 
     try:
@@ -500,6 +503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(result.festivals, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    write_public("festivals", result.festivals, args.public_out)
 
     names = {festival["id"]: festival["name"] for festival in result.festivals}
     if result.ambiguous:

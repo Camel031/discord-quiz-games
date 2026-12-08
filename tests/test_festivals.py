@@ -13,7 +13,7 @@ from textnorm import norm
 from tools.build_festivals import (
     FESTIVALS_CSV,
     GENRE_LABELS,
-    OUT_JSON,
+    OUT_ANSWERS,
     BuildError,
     build,
     build_with_report,
@@ -593,6 +593,7 @@ def cli_args(inputs: dict[str, Path], out: Path) -> list[str]:
         "--images", str(inputs["images_json"]),
         "--images-dir", str(inputs["images_dir"]),
         "--out", str(out),
+        "--public-out", str(out.with_name("public.json")),
     ]  # fmt: skip
 
 
@@ -604,7 +605,7 @@ def test_cli_writes_the_file_and_prints_the_ambiguity_report(
         festival_row("FE-002", name="乙音樂祭", aliases="共用", keep="N"),
     ]
     inputs = make_inputs(tmp_path, rows)
-    out = tmp_path / "games" / "festivals" / "festivals.json"
+    out = tmp_path / "games" / "festivals" / "answers.json"
     assert main(cli_args(inputs, out)) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -620,7 +621,7 @@ def test_cli_writes_the_file_and_prints_the_ambiguity_report(
 def test_cli_prints_every_problem_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rows = [festival_row("FE-001", name="Alpha 測試祭"), festival_row("FE-002", name="乙音樂祭")]
     inputs = make_inputs(tmp_path, rows, extras={"FE-999": "x"}, points={"FE-002": TAITUNG})
-    out = tmp_path / "festivals.json"
+    out = tmp_path / "answers.json"
     assert main(cli_args(inputs, out)) == 1
     err = capsys.readouterr().err
     assert all(fid in err for fid in ("FE-001", "FE-002", "FE-999"))
@@ -630,14 +631,14 @@ def test_cli_prints_every_problem_and_writes_nothing(tmp_path: Path, capsys: pyt
 def test_cli_reports_an_unreadable_input(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     inputs = make_inputs(tmp_path, [festival_row()])
     inputs["coords_json"].unlink()
-    assert main(cli_args(inputs, tmp_path / "festivals.json")) == 1
+    assert main(cli_args(inputs, tmp_path / "answers.json")) == 1
     assert "festival_coords.json" in capsys.readouterr().err
 
 
 def test_cli_names_the_csv_that_is_not_saved_as_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     inputs = make_inputs(tmp_path, [festival_row()])
     save_as_cp950(inputs["festivals_csv"])
-    out = tmp_path / "festivals.json"
+    out = tmp_path / "answers.json"
     assert main(cli_args(inputs, out)) == 1
     err = capsys.readouterr().err
     assert "festivals.csv" in err and "UTF-8" in err and "cannot read the inputs" not in err
@@ -653,11 +654,11 @@ def test_cli_does_not_report_a_bug_in_the_build_as_an_input_problem(
     monkeypatch.setattr("tools.build_festivals.build_with_report", broken)
     inputs = make_inputs(tmp_path, [festival_row()])
     with pytest.raises(ValueError, match="a bug"):
-        main(cli_args(inputs, tmp_path / "festivals.json"))
+        main(cli_args(inputs, tmp_path / "answers.json"))
 
 
 def test_script_runs_directly_from_another_directory(tmp_path: Path) -> None:
-    out = tmp_path / "festivals.json"
+    out = tmp_path / "answers.json"
     done = subprocess.run(
         [sys.executable, str(SCRIPT), "--out", str(out)],
         cwd=tmp_path,
@@ -760,7 +761,7 @@ def test_unreadable_images_json_fails_and_names_the_file(tmp_path: Path, content
 def test_cli_reports_an_image_problem(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     inputs = make_inputs(tmp_path, [festival_row()])
     set_images(inputs, {"FE-001": image_entry()})
-    out = tmp_path / "festivals.json"
+    out = tmp_path / "answers.json"
     assert main(cli_args(inputs, out)) == 1
     assert "FE-001.webp" in capsys.readouterr().err and not out.exists()
 
@@ -769,7 +770,7 @@ def test_cli_reports_an_image_problem(tmp_path: Path, capsys: pytest.CaptureFixt
 
 
 def festivals_on_disk() -> list[Festival]:
-    return json.loads(Path(OUT_JSON).read_text(encoding="utf-8"))
+    return json.loads(Path(OUT_ANSWERS).read_text(encoding="utf-8"))
 
 
 def reviewed_rows() -> list[dict[str, str]]:
@@ -779,7 +780,7 @@ def reviewed_rows() -> list[dict[str, str]]:
 
 def test_checked_in_file_matches_a_fresh_build() -> None:
     assert build() == festivals_on_disk(), (
-        "games/festivals/festivals.json is out of date: run .venv/bin/python tools/build_festivals.py"
+        "games/festivals/answers.json is out of date: run .venv/bin/python tools/build_festivals.py"
     )
 
 
@@ -818,4 +819,4 @@ def test_every_festival_image_is_a_file_in_img_or_null() -> None:
             assert f["image_pos"] is None, f["id"]
         else:
             assert f["image"] == f"img/{f['id']}.webp", f["id"]
-            assert (Path(OUT_JSON).parent / f["image"]).is_file(), f["id"]
+            assert (Path(OUT_ANSWERS).parent / f["image"]).is_file(), f["id"]

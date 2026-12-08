@@ -4,7 +4,7 @@
   // Key the Discord bot uses to keep this game's scores apart from the others.
   const GAME = 'livehouses';
   const POINTS = 1;
-  // What each of the three hints in livehouses.json says, in the order they are shown.
+  // What each of the three hints in answers.json says, in the order they are shown.
   const HINT_LABELS = ['類型與地區', '第一個字與字數', '地址'];
   // Map shape of each category (unit size, scaled by the dot radius) and how far it reaches from its centre.
   const CATEGORIES = [
@@ -988,9 +988,9 @@
   async function init() {
     bindUi();
     try {
-      const [data, topo] = await Promise.all([loadJson('livehouses.json'), loadJson('counties-10t.json')]);
+      const [data, topo] = await Promise.all([loadJson('answers.json'), loadJson('counties-10t.json')]);
       if (!data || !Array.isArray(data.venues) || !data.venues.length) {
-        const err = new Error('livehouses.json has no venues');
+        const err = new Error('answers.json has no venues');
         console.error('[game] nothing to play', err);
         showLoadProblem('名單是空的，目前沒有可以作答的場地。', false);
         rejectReady(err);

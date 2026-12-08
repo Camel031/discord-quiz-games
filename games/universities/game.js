@@ -653,7 +653,7 @@
   async function init() {
     bindUi();
     try {
-      const [schools, topo] = await Promise.all([loadJson('schools.json'), loadJson('counties-10t.json')]);
+      const [schools, topo] = await Promise.all([loadJson('answers.json'), loadJson('counties-10t.json')]);
       state.schools = schools;
       for (const s of schools) {
         state.byId.set(s.id, s);

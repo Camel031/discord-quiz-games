@@ -658,6 +658,7 @@ def cli_args(inputs: dict[str, Path], out: Path) -> list[str]:
         "--coords", str(inputs["coords_json"]),
         "--counties", str(inputs["counties_json"]),
         "--out", str(out),
+        "--public-out", str(out.with_name("public.json")),
     ]  # fmt: skip
 
 
@@ -666,7 +667,7 @@ def test_cli_writes_the_file_and_prints_the_ambiguity_report(
 ) -> None:
     rows = [*legacy_rows(), lh_row("LH-004", name="乙場", aliases="共用"), lh_row("LH-005", name="丙場", aliases="共用")]
     inputs = make_inputs(tmp_path, rows)
-    out = tmp_path / "games" / "livehouses" / "livehouses.json"
+    out = tmp_path / "games" / "livehouses" / "answers.json"
     assert main(cli_args(inputs, out)) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
@@ -684,7 +685,7 @@ def test_cli_writes_the_file_and_prints_the_ambiguity_report(
 def test_cli_prints_every_problem_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     rows = [lh_row("LH-001", name="Alpha 測試場"), lh_row("LH-002", name="乙場")]
     inputs = make_inputs(tmp_path, rows, points={"LH-002": TAITUNG})
-    out = tmp_path / "livehouses.json"
+    out = tmp_path / "answers.json"
     assert main(cli_args(inputs, out)) == 1
     err = capsys.readouterr().err
     assert "LH-001" in err and "LH-002" in err
@@ -696,7 +697,7 @@ def test_cli_reports_a_missing_coords_file_as_a_failed_build_naming_it(
 ) -> None:
     inputs = make_inputs(tmp_path, [lh_row()])
     inputs["coords_json"].unlink()
-    out = tmp_path / "livehouses.json"
+    out = tmp_path / "answers.json"
     assert main(cli_args(inputs, out)) == 1
     err = capsys.readouterr().err
     assert "build failed" in err and "livehouse_coords.json" in err
@@ -706,7 +707,7 @@ def test_cli_reports_a_missing_coords_file_as_a_failed_build_naming_it(
 def test_cli_reports_a_missing_csv(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     inputs = make_inputs(tmp_path, [lh_row()])
     inputs["livehouses_csv"].unlink()
-    assert main(cli_args(inputs, tmp_path / "livehouses.json")) == 1
+    assert main(cli_args(inputs, tmp_path / "answers.json")) == 1
     assert "livehouses.csv" in capsys.readouterr().err
 
 
@@ -719,12 +720,12 @@ def test_cli_does_not_report_a_bug_in_the_build_as_an_input_problem(
     monkeypatch.setattr("tools.build_livehouses.build_with_report", broken)
     inputs = make_inputs(tmp_path, [lh_row()])
     with pytest.raises(ValueError, match="a bug"):
-        main(cli_args(inputs, tmp_path / "livehouses.json"))
+        main(cli_args(inputs, tmp_path / "answers.json"))
 
 
 def test_script_runs_directly_from_another_directory(tmp_path: Path) -> None:
     inputs = make_inputs(tmp_path, legacy_rows())
-    out = tmp_path / "out" / "livehouses.json"
+    out = tmp_path / "out" / "answers.json"
     done = subprocess.run(
         [sys.executable, str(SCRIPT), *cli_args(inputs, out)],
         cwd=tmp_path,
@@ -739,7 +740,7 @@ def test_script_runs_directly_from_another_directory(tmp_path: Path) -> None:
 
 
 def test_checked_in_file_matches_a_fresh_build() -> None:
-    on_disk = json.loads((ROOT / "games/livehouses/livehouses.json").read_text(encoding="utf-8"))
+    on_disk = json.loads((ROOT / "games/livehouses/answers.json").read_text(encoding="utf-8"))
     assert build() == on_disk, (
-        "games/livehouses/livehouses.json is out of date: run .venv/bin/python tools/build_livehouses.py"
+        "games/livehouses/answers.json is out of date: run .venv/bin/python tools/build_livehouses.py"
     )

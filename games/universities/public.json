@@ -1,0 +1,975 @@
+[
+ {
+  "id": "0001",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 24.98699,
+  "lon": 121.57522
+ },
+ {
+  "id": "0002",
+  "category": "university",
+  "county": "新竹市",
+  "lat": 24.79361,
+  "lon": 120.99278
+ },
+ {
+  "id": "0003",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.01682,
+  "lon": 121.53846
+ },
+ {
+  "id": "0004",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.02591,
+  "lon": 121.52749
+ },
+ {
+  "id": "0005",
+  "category": "university",
+  "county": "臺南市",
+  "lat": 23.0,
+  "lon": 120.21667
+ },
+ {
+  "id": "0006",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.12355,
+  "lon": 120.67533
+ },
+ {
+  "id": "0007",
+  "category": "university",
+  "county": "新竹市",
+  "lat": 24.78932,
+  "lon": 121.00052
+ },
+ {
+  "id": "0008",
+  "category": "university",
+  "county": "桃園市",
+  "lat": 24.96828,
+  "lon": 121.19289
+ },
+ {
+  "id": "0009",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.61667,
+  "lon": 120.26667
+ },
+ {
+  "id": "0012",
+  "category": "university",
+  "county": "基隆市",
+  "lat": 25.15011,
+  "lon": 121.7777
+ },
+ {
+  "id": "0013",
+  "category": "university",
+  "county": "嘉義縣",
+  "lat": 23.56194,
+  "lon": 120.47472
+ },
+ {
+  "id": "0014",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.62587,
+  "lon": 120.32071
+ },
+ {
+  "id": "0015",
+  "category": "university",
+  "county": "彰化縣",
+  "lat": 24.08272,
+  "lon": 120.55838
+ },
+ {
+  "id": "0017",
+  "category": "university",
+  "county": "新北市",
+  "lat": 24.9463,
+  "lon": 121.373
+ },
+ {
+  "id": "0018",
+  "category": "university",
+  "county": "嘉義市",
+  "lat": 23.46368,
+  "lon": 120.48361
+ },
+ {
+  "id": "0019",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.7333,
+  "lon": 120.28467
+ },
+ {
+  "id": "0020",
+  "category": "university",
+  "county": "花蓮縣",
+  "lat": 23.89391,
+  "lon": 121.54358
+ },
+ {
+  "id": "0021",
+  "category": "university",
+  "county": "南投縣",
+  "lat": 23.953,
+  "lon": 120.935
+ },
+ {
+  "id": "0022",
+  "category": "tech",
+  "county": "臺北市",
+  "lat": 25.01369,
+  "lon": 121.54054
+ },
+ {
+  "id": "0023",
+  "category": "tech",
+  "county": "雲林縣",
+  "lat": 23.69528,
+  "lon": 120.53417
+ },
+ {
+  "id": "0024",
+  "category": "tech",
+  "county": "屏東縣",
+  "lat": 22.64083,
+  "lon": 120.59556
+ },
+ {
+  "id": "0025",
+  "category": "tech",
+  "county": "臺北市",
+  "lat": 25.04223,
+  "lon": 121.5355
+ },
+ {
+  "id": "0028",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.13406,
+  "lon": 121.47038
+ },
+ {
+  "id": "0029",
+  "category": "university",
+  "county": "新北市",
+  "lat": 25.0067,
+  "lon": 121.449
+ },
+ {
+  "id": "0030",
+  "category": "university",
+  "county": "臺東縣",
+  "lat": 22.737,
+  "lon": 121.06672
+ },
+ {
+  "id": "0031",
+  "category": "university",
+  "county": "宜蘭縣",
+  "lat": 24.74861,
+  "lon": 121.74556
+ },
+ {
+  "id": "0032",
+  "category": "university",
+  "county": "苗栗縣",
+  "lat": 24.5384,
+  "lon": 120.79
+ },
+ {
+  "id": "0033",
+  "category": "tech",
+  "county": "雲林縣",
+  "lat": 23.70311,
+  "lon": 120.43015
+ },
+ {
+  "id": "0035",
+  "category": "university",
+  "county": "臺南市",
+  "lat": 23.1899,
+  "lon": 120.373
+ },
+ {
+  "id": "0036",
+  "category": "university",
+  "county": "臺南市",
+  "lat": 22.98392,
+  "lon": 120.20725
+ },
+ {
+  "id": "0037",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.0253,
+  "lon": 121.541
+ },
+ {
+  "id": "0039",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.14369,
+  "lon": 120.67181
+ },
+ {
+  "id": "0042",
+  "category": "tech",
+  "county": "澎湖縣",
+  "lat": 23.57564,
+  "lon": 119.58083
+ },
+ {
+  "id": "0043",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.1441,
+  "lon": 120.729
+ },
+ {
+  "id": "0044",
+  "category": "university",
+  "county": "桃園市",
+  "lat": 25.03389,
+  "lon": 121.39194
+ },
+ {
+  "id": "0046",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.1178,
+  "lon": 121.52
+ },
+ {
+  "id": "0047",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.56556,
+  "lon": 120.37139
+ },
+ {
+  "id": "0048",
+  "category": "university",
+  "county": "金門縣",
+  "lat": 24.44889,
+  "lon": 118.32194
+ },
+ {
+  "id": "0049",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.14871,
+  "lon": 120.68767
+ },
+ {
+  "id": "0050",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.14985,
+  "lon": 120.68366
+ },
+ {
+  "id": "0051",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.04222,
+  "lon": 121.52528
+ },
+ {
+  "id": "0052",
+  "category": "university",
+  "county": "屏東縣",
+  "lat": 22.6698,
+  "lon": 120.499
+ },
+ {
+  "id": "0053",
+  "category": "tech",
+  "county": "高雄市",
+  "lat": 22.60854,
+  "lon": 120.27268
+ },
+ {
+  "id": "0144",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.0819,
+  "lon": 121.587
+ },
+ {
+  "id": "0221",
+  "category": "junior",
+  "county": "臺南市",
+  "lat": 22.9954,
+  "lon": 120.20735
+ },
+ {
+  "id": "0222",
+  "category": "junior",
+  "county": "臺東縣",
+  "lat": 22.75697,
+  "lon": 121.12233
+ },
+ {
+  "id": "1001",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.17953,
+  "lon": 120.59877
+ },
+ {
+  "id": "1002",
+  "category": "university",
+  "county": "新北市",
+  "lat": 25.03583,
+  "lon": 121.43306
+ },
+ {
+  "id": "1003",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.09528,
+  "lon": 121.54556
+ },
+ {
+  "id": "1004",
+  "category": "university",
+  "county": "桃園市",
+  "lat": 24.95711,
+  "lon": 121.24255
+ },
+ {
+  "id": "1005",
+  "category": "university",
+  "county": "新北市",
+  "lat": 25.175,
+  "lon": 121.449
+ },
+ {
+  "id": "1006",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.13333,
+  "lon": 121.53333
+ },
+ {
+  "id": "1007",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.17944,
+  "lon": 120.65
+ },
+ {
+  "id": "1008",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.23333,
+  "lon": 120.58333
+ },
+ {
+  "id": "1009",
+  "category": "university",
+  "county": "桃園市",
+  "lat": 25.03348,
+  "lon": 121.38748
+ },
+ {
+  "id": "1010",
+  "category": "university",
+  "county": "桃園市",
+  "lat": 24.9697,
+  "lon": 121.267
+ },
+ {
+  "id": "1011",
+  "category": "university",
+  "county": "新竹市",
+  "lat": 24.75833,
+  "lon": 120.95278
+ },
+ {
+  "id": "1012",
+  "category": "university",
+  "county": "彰化縣",
+  "lat": 24.0,
+  "lon": 120.59611
+ },
+ {
+  "id": "1013",
+  "category": "university",
+  "county": "新北市",
+  "lat": 24.98065,
+  "lon": 121.69164
+ },
+ {
+  "id": "1014",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.7296,
+  "lon": 120.4079
+ },
+ {
+  "id": "1015",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 24.9899,
+  "lon": 121.545
+ },
+ {
+  "id": "1016",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.0882,
+  "lon": 121.528
+ },
+ {
+  "id": "1017",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.0892,
+  "lon": 121.546
+ },
+ {
+  "id": "1018",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.06861,
+  "lon": 120.71444
+ },
+ {
+  "id": "1019",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.64752,
+  "lon": 120.31043
+ },
+ {
+  "id": "1020",
+  "category": "university",
+  "county": "嘉義縣",
+  "lat": 23.5693,
+  "lon": 120.494
+ },
+ {
+  "id": "1021",
+  "category": "university",
+  "county": "新北市",
+  "lat": 25.17707,
+  "lon": 121.43523
+ },
+ {
+  "id": "1022",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.06673,
+  "lon": 121.52222
+ },
+ {
+  "id": "1023",
+  "category": "tech",
+  "county": "臺南市",
+  "lat": 23.02549,
+  "lon": 120.22636
+ },
+ {
+  "id": "1024",
+  "category": "tech",
+  "county": "臺南市",
+  "lat": 22.99779,
+  "lon": 120.25307
+ },
+ {
+  "id": "1025",
+  "category": "university",
+  "county": "臺南市",
+  "lat": 22.9209,
+  "lon": 120.225
+ },
+ {
+  "id": "1026",
+  "category": "tech",
+  "county": "高雄市",
+  "lat": 22.7642,
+  "lon": 120.376
+ },
+ {
+  "id": "1027",
+  "category": "university",
+  "county": "花蓮縣",
+  "lat": 23.9935,
+  "lon": 121.589
+ },
+ {
+  "id": "1028",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.025,
+  "lon": 121.561
+ },
+ {
+  "id": "1029",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.12167,
+  "lon": 120.65139
+ },
+ {
+  "id": "1030",
+  "category": "tech",
+  "county": "桃園市",
+  "lat": 25.01953,
+  "lon": 121.40098
+ },
+ {
+  "id": "1031",
+  "category": "tech",
+  "county": "高雄市",
+  "lat": 22.60417,
+  "lon": 120.3875
+ },
+ {
+  "id": "1032",
+  "category": "tech",
+  "county": "新竹縣",
+  "lat": 24.8628,
+  "lon": 120.989
+ },
+ {
+  "id": "1033",
+  "category": "university",
+  "county": "臺南市",
+  "lat": 22.90272,
+  "lon": 120.27253
+ },
+ {
+  "id": "1034",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.22139,
+  "lon": 120.58417
+ },
+ {
+  "id": "1035",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.15642,
+  "lon": 120.67976
+ },
+ {
+  "id": "1036",
+  "category": "tech",
+  "county": "桃園市",
+  "lat": 24.94728,
+  "lon": 121.23001
+ },
+ {
+  "id": "1037",
+  "category": "tech",
+  "county": "高雄市",
+  "lat": 22.65033,
+  "lon": 120.35
+ },
+ {
+  "id": "1038",
+  "category": "tech",
+  "county": "桃園市",
+  "lat": 24.9916,
+  "lon": 121.231
+ },
+ {
+  "id": "1039",
+  "category": "university",
+  "county": "新竹市",
+  "lat": 24.7759,
+  "lon": 120.944
+ },
+ {
+  "id": "1040",
+  "category": "tech",
+  "county": "彰化縣",
+  "lat": 24.0665,
+  "lon": 120.55
+ },
+ {
+  "id": "1041",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.041,
+  "lon": 121.42228
+ },
+ {
+  "id": "1042",
+  "category": "tech",
+  "county": "高雄市",
+  "lat": 22.83833,
+  "lon": 120.265
+ },
+ {
+  "id": "1043",
+  "category": "tech",
+  "county": "屏東縣",
+  "lat": 22.7269,
+  "lon": 120.5435
+ },
+ {
+  "id": "1044",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.227,
+  "lon": 121.451
+ },
+ {
+  "id": "1045",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.1378,
+  "lon": 120.609
+ },
+ {
+  "id": "1046",
+  "category": "tech",
+  "county": "臺北市",
+  "lat": 24.99818,
+  "lon": 121.55479
+ },
+ {
+  "id": "1047",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.174,
+  "lon": 120.735
+ },
+ {
+  "id": "1048",
+  "category": "university",
+  "county": "臺中市",
+  "lat": 24.04694,
+  "lon": 120.68652
+ },
+ {
+  "id": "1049",
+  "category": "university",
+  "county": "桃園市",
+  "lat": 25.01209,
+  "lon": 121.26863
+ },
+ {
+  "id": "1050",
+  "category": "university",
+  "county": "宜蘭縣",
+  "lat": 24.81589,
+  "lon": 121.72681
+ },
+ {
+  "id": "1051",
+  "category": "tech",
+  "county": "臺南市",
+  "lat": 23.0389,
+  "lon": 120.239
+ },
+ {
+  "id": "1052",
+  "category": "tech",
+  "county": "臺南市",
+  "lat": 23.0653,
+  "lon": 120.295
+ },
+ {
+  "id": "1053",
+  "category": "tech",
+  "county": "新竹市",
+  "lat": 24.7824,
+  "lon": 120.9405
+ },
+ {
+  "id": "1054",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 24.95162,
+  "lon": 121.50976
+ },
+ {
+  "id": "1055",
+  "category": "tech",
+  "county": "臺南市",
+  "lat": 22.96097,
+  "lon": 120.24442
+ },
+ {
+  "id": "1056",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.00861,
+  "lon": 121.60278
+ },
+ {
+  "id": "1057",
+  "category": "tech",
+  "county": "臺北市",
+  "lat": 25.0865,
+  "lon": 121.566
+ },
+ {
+  "id": "1060",
+  "category": "tech",
+  "county": "南投縣",
+  "lat": 23.9798,
+  "lon": 120.697
+ },
+ {
+  "id": "1061",
+  "category": "tech",
+  "county": "臺北市",
+  "lat": 25.0323,
+  "lon": 121.61012
+ },
+ {
+  "id": "1062",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.18918,
+  "lon": 120.64384
+ },
+ {
+  "id": "1063",
+  "category": "tech",
+  "county": "苗栗縣",
+  "lat": 24.6473,
+  "lon": 120.845
+ },
+ {
+  "id": "1064",
+  "category": "tech",
+  "county": "屏東縣",
+  "lat": 22.6051,
+  "lon": 120.561
+ },
+ {
+  "id": "1065",
+  "category": "tech",
+  "county": "嘉義縣",
+  "lat": 23.5364,
+  "lon": 120.434
+ },
+ {
+  "id": "1069",
+  "category": "tech",
+  "county": "臺中市",
+  "lat": 24.0969,
+  "lon": 120.712
+ },
+ {
+  "id": "1070",
+  "category": "tech",
+  "county": "桃園市",
+  "lat": 25.0333,
+  "lon": 121.3901
+ },
+ {
+  "id": "1071",
+  "category": "tech",
+  "county": "臺北市",
+  "lat": 25.13386,
+  "lon": 121.46889
+ },
+ {
+  "id": "1072",
+  "category": "tech",
+  "county": "新竹縣",
+  "lat": 24.77752,
+  "lon": 121.09007
+ },
+ {
+  "id": "1073",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.08128,
+  "lon": 121.39553
+ },
+ {
+  "id": "1075",
+  "category": "university",
+  "county": "高雄市",
+  "lat": 22.6703,
+  "lon": 120.319
+ },
+ {
+  "id": "1076",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 24.98067,
+  "lon": 121.50765
+ },
+ {
+  "id": "1078",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.02117,
+  "lon": 121.46511
+ },
+ {
+  "id": "1079",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.07569,
+  "lon": 121.60943
+ },
+ {
+  "id": "1080",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 24.9729,
+  "lon": 121.458
+ },
+ {
+  "id": "1082",
+  "category": "tech",
+  "county": "基隆市",
+  "lat": 25.13208,
+  "lon": 121.75434
+ },
+ {
+  "id": "1083",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.19145,
+  "lon": 121.42721
+ },
+ {
+  "id": "1084",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 24.9959,
+  "lon": 121.4527
+ },
+ {
+  "id": "1085",
+  "category": "university",
+  "county": "新北市",
+  "lat": 25.2544,
+  "lon": 121.495
+ },
+ {
+  "id": "1125",
+  "category": "university",
+  "county": "臺南市",
+  "lat": 23.06364,
+  "lon": 120.16219
+ },
+ {
+  "id": "1168",
+  "category": "tech",
+  "county": "桃園市",
+  "lat": 24.9386,
+  "lon": 121.252
+ },
+ {
+  "id": "1183",
+  "category": "tech",
+  "county": "新北市",
+  "lat": 25.0653,
+  "lon": 121.419
+ },
+ {
+  "id": "1185",
+  "category": "university",
+  "county": "基隆市",
+  "lat": 25.1511,
+  "lon": 121.728
+ },
+ {
+  "id": "1196",
+  "category": "university",
+  "county": "新北市",
+  "lat": 25.24543,
+  "lon": 121.61693
+ },
+ {
+  "id": "1282",
+  "category": "junior",
+  "county": "臺北市",
+  "lat": 25.12245,
+  "lon": 121.46421
+ },
+ {
+  "id": "1283",
+  "category": "junior",
+  "county": "苗栗縣",
+  "lat": 24.62156,
+  "lon": 120.78069
+ },
+ {
+  "id": "1284",
+  "category": "junior",
+  "county": "高雄市",
+  "lat": 22.88102,
+  "lon": 120.26063
+ },
+ {
+  "id": "1285",
+  "category": "junior",
+  "county": "屏東縣",
+  "lat": 22.48606,
+  "lon": 120.48942
+ },
+ {
+  "id": "1286",
+  "category": "junior",
+  "county": "新北市",
+  "lat": 24.977,
+  "lon": 121.537
+ },
+ {
+  "id": "1287",
+  "category": "junior",
+  "county": "臺南市",
+  "lat": 23.28006,
+  "lon": 120.32945
+ },
+ {
+  "id": "1289",
+  "category": "junior",
+  "county": "高雄市",
+  "lat": 22.6503,
+  "lon": 120.3329
+ },
+ {
+  "id": "1291",
+  "category": "junior",
+  "county": "宜蘭縣",
+  "lat": 24.665,
+  "lon": 121.70343
+ },
+ {
+  "id": "1292",
+  "category": "junior",
+  "county": "桃園市",
+  "lat": 24.8325,
+  "lon": 121.207
+ },
+ {
+  "id": "1293",
+  "category": "junior",
+  "county": "嘉義縣",
+  "lat": 23.6191,
+  "lon": 120.45857
+ },
+ {
+  "id": "3002",
+  "category": "university",
+  "county": "臺北市",
+  "lat": 25.1146,
+  "lon": 121.53702
+ }
+]
