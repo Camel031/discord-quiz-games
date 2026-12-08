@@ -1,0 +1,253 @@
+{
+  "parse": [
+    {
+      "text": "Clash 高雄, 大庫",
+      "parts": [
+        [
+          [
+            "Clash",
+            "latin"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ]
+        ],
+        [
+          [
+            "大庫",
+            "cjk"
+          ]
+        ]
+      ]
+    },
+    {
+      "text": "Live Warehouse 大庫",
+      "parts": [
+        [
+          [
+            "Live Warehouse",
+            "latin"
+          ],
+          [
+            "大庫",
+            "cjk"
+          ]
+        ]
+      ]
+    },
+    {
+      "text": "Legacy台中 高雄",
+      "parts": [
+        [
+          [
+            "Legacy台中",
+            "mixed"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ]
+        ]
+      ]
+    },
+    {
+      "text": "台大 台大",
+      "parts": [
+        [
+          [
+            "台大",
+            "cjk"
+          ],
+          [
+            "台大",
+            "cjk"
+          ]
+        ]
+      ]
+    },
+    {
+      "text": ", 大庫,",
+      "parts": [
+        [
+          [
+            "大庫",
+            "cjk"
+          ]
+        ]
+      ]
+    },
+    {
+      "text": "板橋 123",
+      "parts": []
+    },
+    {
+      "text": "   ",
+      "parts": []
+    },
+    {
+      "text": "Clash 高雄 Clash 高雄 Clash 高雄 Clash 高雄 Clash 高雄 Clash 高雄",
+      "parts": []
+    },
+    {
+      "text": "Clash 高雄 Clash 高雄 Clash 高雄 Clash 高雄 Clash 高雄",
+      "parts": [
+        [
+          [
+            "Clash",
+            "latin"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ],
+          [
+            "Clash",
+            "latin"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ],
+          [
+            "Clash",
+            "latin"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ],
+          [
+            "Clash",
+            "latin"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ],
+          [
+            "Clash",
+            "latin"
+          ],
+          [
+            "高雄",
+            "cjk"
+          ]
+        ]
+      ]
+    }
+  ],
+  "join": [
+    {
+      "text": "Clash 高雄",
+      "known": [
+        "Clash 高雄"
+      ],
+      "guesses": [
+        "Clash 高雄"
+      ],
+      "asked": [
+        "Clash 高雄",
+        "Clash"
+      ]
+    },
+    {
+      "text": "高雄 Clash",
+      "known": [
+        "高雄 Clash"
+      ],
+      "guesses": [
+        "高雄 Clash"
+      ]
+    },
+    {
+      "text": "Legacy 台中 Clash 高雄",
+      "known": [
+        "Legacy 台中",
+        "Clash 高雄"
+      ],
+      "guesses": [
+        "Legacy 台中",
+        "Clash 高雄"
+      ]
+    },
+    {
+      "text": "台北 Banqiao",
+      "known": [
+        "台北"
+      ],
+      "guesses": [
+        "台北",
+        "Banqiao"
+      ],
+      "asked": [
+        "台北 Banqiao"
+      ]
+    },
+    {
+      "text": "大庫 小庫",
+      "known": [
+        "大庫",
+        "小庫"
+      ],
+      "guesses": [
+        "大庫",
+        "小庫"
+      ],
+      "asked": []
+    },
+    {
+      "text": "Legacy台中 高雄",
+      "known": [
+        "Legacy台中 高雄"
+      ],
+      "guesses": [
+        "Legacy台中",
+        "高雄"
+      ],
+      "asked": []
+    },
+    {
+      "text": "河岸留言 Clash 高雄",
+      "known": [
+        "河岸留言",
+        "Clash 高雄"
+      ],
+      "guesses": [
+        "河岸留言",
+        "Clash 高雄"
+      ]
+    },
+    {
+      "text": "台北 Banqiao 新竹",
+      "known": [],
+      "guesses": [
+        "台北",
+        "Banqiao",
+        "新竹"
+      ]
+    },
+    {
+      "text": "河岸留言 高雄 Clash",
+      "known": [
+        "高雄 Clash"
+      ],
+      "guesses": [
+        "河岸留言",
+        "高雄 Clash"
+      ]
+    },
+    {
+      "text": "北流 Live House D",
+      "known": [
+        "北流",
+        "Live House D",
+        "北流 Live House D"
+      ],
+      "guesses": [
+        "北流",
+        "Live House D"
+      ]
+    }
+  ]
+}
