@@ -126,6 +126,14 @@ cd ~/code/Game && .venv/bin/python -m pytest -q
 
 測試只綁定 bridge 的 port 18765（網頁部分用測試伺服器自己挑的空閒 port），不會動到 bot 的 8765／8766。dev server 預設也用 18765，所以 dev server 開著的時候不要跑 pytest。
 
+JS 測試用 Node 內建的測試框架，在 repo 根目錄執行：
+
+```powershell
+node --test "tests/js/*.test.js"
+```
+
+這台機器的 Node 只裝在 Windows，WSL 裡沒有 Node，也不能從 WSL 呼叫 Windows 的程式，所以 JS 測試要在 Windows PowerShell 跑，工作目錄切到這個 repo（WSL 路徑 `\\wsl.localhost\ubuntu-20.04\home\camel0311\code\Game`）。pytest 仍在 WSL 跑。
+
 ## bot 自己的遊戲（分頁頁面）
 
 啟動 bot 後，用瀏覽器開 `http://127.0.0.1:8766/`。
