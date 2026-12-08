@@ -1,5 +1,6 @@
 import { FEED_SIZE, LOCAL_PLAYER } from '../shared/localroom.js';
 import { runStandalone } from '../shared/standalone.js';
+import { norm } from '../shared/norm.js';
 
 // The page only shows the game. A local room (the shell's, or this page's own when it is opened
 // outside the shell) matches the answers and keeps the state; the page draws its snapshot and
@@ -43,8 +44,6 @@ import { runStandalone } from '../shared/standalone.js';
   const embedded = window.parent !== window;
 
   const $ = (id) => document.getElementById(id);
-  // Looked up on use, so a missing gamekit.js shows the load error instead of stopping the script.
-  const norm = (text) => GameKit.norm(text);
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 

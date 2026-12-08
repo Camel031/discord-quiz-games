@@ -36,15 +36,16 @@ def test_args_default_to_test_ports() -> None:
 def test_fake_game_is_served_and_listed_last(tmp_path: Path) -> None:
     games_dir = games_dir_with_fake(tmp_path)
 
-    async def scenario() -> tuple[int, int, list[dict[str, object]]]:
+    async def scenario() -> tuple[list[int], int, list[dict[str, object]]]:
         async with TestClient(TestServer(webserver.make_app(games_dir))) as client:
-            fake = await client.get("/fake/")
+            # The shell loads rules.js and answers.json from the page's path, public.json is the page's own.
+            fake = [(await client.get(f"/fake/{name}")).status for name in ("", "rules.js", "answers.json", "public.json")]
             universities = await client.get("/universities/")
             registry = await client.get("/shell/games.json")
-            return fake.status, universities.status, json.loads(await registry.text())
+            return fake, universities.status, json.loads(await registry.text())
 
-    fake_status, universities_status, games = asyncio.run(scenario())
-    assert fake_status == 200
+    fake_statuses, universities_status, games = asyncio.run(scenario())
+    assert fake_statuses == [200, 200, 200, 200]
     assert universities_status == 200
     assert games[-1] == FAKE_GAME_ENTRY
     assert [g["key"] for g in games[:-1]] == [g["key"] for g in json.loads(

@@ -45,10 +45,10 @@
   - 中英混打時，中文詞會自動切開，例如 `西門 Formosa Boulevard 左營` 是三個答案。中英文黏在一起的詞算一個答案，例如 `Legacy台中`（最多 30 字）。
   - 英文答案和中文詞之間只隔空白時（`Clash 高雄`、`高雄 Clash`），bot 會先問網頁合起來是不是一個答案：是就當一題送出，不是就照上一條拆開。兩個詞各自也都是答案時（`北流 Live House D`）照樣拆開，兩題都算分。英文詞前後都有中文詞時，先試跟後面的合併，所以 `河岸留言 Clash 高雄` 會送出 `河岸留言` 和 `Clash 高雄`。這些詢問不算作答，不扣分也不會出現在作答紀錄。中間有逗號或頓號的（`Clash, 高雄`）不會合併。
   - 同一則訊息裡重複的答案只送一次（`台大 NTU 台大` 只送 `台大`、`NTU`）。
-  - 合併規則在 `scores.py` 的 `parse_guess_words`、`join_scripts`，送出在 `bot.py` 的 `on_message`；網頁端每個遊戲提供 `has()`，介面說明在 `games/shared/gamekit.js`。網頁連上 bot 時會在 hello 裡說明自己能回答這種詢問；更新前就開著、沒重新整理的分頁不會說，bot 就不問，直接拆開。
+  - 合併規則在 `scores.py` 的 `parse_guess_words`、`join_scripts`，送出在 `bot.py` 的 `on_message`；網頁端由分頁頁面的房間（`games/shared/localroom.js` 的 `check`）回答，遊戲頁的介面說明在 `games/shared/gamekit.js`。網頁連上 bot 時會在 hello 裡說明自己能回答這種詢問；更新前就開著、沒重新整理的分頁不會說，bot 就不問，直接拆開。
   - 連鎖店（全台 live house 遊戲會用到）要把品牌和分店一起打，例如 `LegacyTera`、`Legacy Tera`、`Legacy台中`、`Legacy 台中`、`Clash 高雄`、`河岸留言西門紅樓`。品牌有兩間以上分店時，只打品牌名（`Legacy`）不算答案。
   - 訊息會先經過 Unicode NFKC 正規化再切詞，所以全形的英文字、數字、逗號和空白也能用，例如 `Ｓ２Ｏ` 會當成 `S2O`。
-  - 比對時忽略空白和大小寫，台、臺視為相同，恒、恆也視為相同（`恒春` 和 `恆春` 是同一個答案）。這套規則在 `textnorm.py`（Python 端）和 `games/shared/gamekit.js`（瀏覽器端）各有一份。Python 端用 pytest 對 `games/shared/norm_cases.json` 的案例測試；瀏覽器端沒有自動測試，是手動在瀏覽器 console 用同一組案例檢查過。要改規則時三個檔案一起改，改完重跑 pytest，並在瀏覽器 console 再手動檢查一次。
+  - 比對時忽略空白和大小寫，台、臺視為相同，恒、恆也視為相同（`恒春` 和 `恆春` 是同一個答案）。這套規則在 `textnorm.py`（Python 端）和 `games/shared/norm.js`（瀏覽器端）各有一份，兩邊都用 `games/shared/norm_cases.json` 的案例測試：Python 端跑 pytest，瀏覽器端跑 `tests/js/norm.test.js`。要改規則時三個檔案一起改，改完兩邊的測試都要重跑。
   - 一則最多 10 個答案。含網址、旁邊沒有英文字的數字或符號（例如只打 `346`、`板橋!`）、其他標點或表情的訊息整則不送。
   - 「哈哈」「ok」這類聊天也會被送進遊戲（答錯拿 0 分，嘗試次數會增加，還會被加紅色叉叉），建議開一個專用頻道並設定 `DISCORD_CHANNEL_ID`。
 - 每個遊戲各自計分，換遊戲不用 reset。同一個遊戲要重新比一輪時，再用 `!reset`。
@@ -115,7 +115,7 @@ cd ~/code/Game && .venv/bin/python bot.py
 - 頁面沒開或腳本沒裝時，bot 會在頻道提示一次（每 60 秒最多一次），並在終端機留下 log。
 - 遊戲分頁被 Chrome 凍結（Memory Saver）時答案會延遲；晚到的結果仍會記分給原本答題的人。建議把遊戲分頁留在畫面上，或在 Chrome 設定把 cchsu.tw 加進「一律保持啟用」。
 - 主持人自己也可以在網頁上照常輸入；腳本會保留輸入框裡打到一半的字，注音組字中會等組完再送。
-- 重新整理遊戲頁會清空遊戲進度，但 Discord 的分數不會跟著清，同一個遊戲要重新比賽就用 `!reset`。
+- 在分頁頁面按 F5（或重新整理整個分頁）會清空所有遊戲的進度，但 Discord 的分數不會跟著清，同一個遊戲要重新比賽就用 `!reset`。遊戲要從頭玩，按遊戲裡的「重新開始」。
 - bot 的訊息是英文；想改中文可以直接改 `bot.py` 裡的字串。
 
 ## 測試
@@ -126,7 +126,7 @@ cd ~/code/Game && .venv/bin/python -m pytest -q
 
 測試只綁定 bridge 的 port 18765（網頁部分用測試伺服器自己挑的空閒 port），不會動到 bot 的 8765／8766。dev server 預設也用 18765，所以 dev server 開著的時候不要跑 pytest。
 
-JS 測試用 Node 內建的測試框架，在 repo 根目錄執行：
+JS 測試用 Node 內建的測試框架，涵蓋答案比對（各遊戲的 `rules.js`、`norm.js`）和房間（`localroom.js`），在 repo 根目錄執行：
 
 ```powershell
 node --test "tests/js/*.test.js"
@@ -139,7 +139,9 @@ node --test "tests/js/*.test.js"
 啟動 bot 後，用瀏覽器開 `http://127.0.0.1:8766/`。
 
 - 上方一排分頁，每個分頁是一個遊戲，各放在自己的 iframe 裡。點分頁就切換，網址最後的 `#universities` 這類 hash 會跟著變成目前的遊戲，所以可以直接用 `http://127.0.0.1:8766/#universities` 開某個遊戲。
-- 每個遊戲的進度在頁面開著的期間都會保留，切到別的分頁再切回來不會重來。重新整理頁面則全部重置（Discord 的分數不受影響）。
+- 遊戲的答案比對和進度都放在分頁頁面的房間（`games/shared/localroom.js`），遊戲頁只負責顯示房間的狀態，並把主持人的操作（作答、交卷、公布、重新開始）送回房間。每個遊戲的進度在分頁頁面開著的期間都會保留，切到別的分頁再切回來不會重來。
+- 在遊戲的 iframe 裡按 F5，桌面瀏覽器會重新整理整個分頁，房間跟著重建，所有遊戲的進度都歸零（Discord 的分數不受影響）。只重新載入遊戲 iframe 本身（例如遊戲自己在「重新開始」後重新載入頁面）時，遊戲會從房間還原。要重新玩一個遊戲，按遊戲裡的「重新開始」。
+- 每個遊戲資料夾要有 `index.html`、`game.js`（設定 `window.gameView`）、`rules.js`、`answers.json` 和 `public.json`。分頁頁面載入 `<遊戲路徑>rules.js` 和 `<遊戲路徑>answers.json` 建房間；遊戲頁自己只讀 `public.json`（沒有名稱和別名），所以解鎖前頁面裡看不到答案。
 - 沒有顯示在畫面上的遊戲，計時會暫停，切回來才繼續。
 - 還沒做好的遊戲，分頁上標「製作中」，不能點。目前可以玩的有全台大專校院、全台 live house 和全台音樂祭。
 - Discord 的答案會送進目前顯示的那個遊戲。分頁頁面只有一條 Discord 連線，切換遊戲時會告訴 bot 現在是哪個遊戲，所以 `!rank` 看的是目前的分頁。連線狀態由各遊戲自己顯示（大專校院在右上角）。
@@ -296,7 +298,7 @@ cd ~/code/Game && .venv/bin/python tools/dev_server.py --with-fake-game --replay
 |---|---|
 | `--ws-port` | bridge port，預設 18765 |
 | `--web-port` | 網頁 port，預設 18766 |
-| `--with-fake-game` | 多一個「測試遊戲」分頁（內容在 `tests/fixtures/fake_game`），用來試分頁框架本身。啟動時會把 `games/` 複製到暫存資料夾，所以改了 `games/` 底下的檔案要重開 dev server |
+| `--with-fake-game` | 多一個「測試遊戲」分頁（內容在 `tests/fixtures/fake_game`，也是 `gameView` 頁，答案是 `甲`、`乙`），用來試分頁框架本身。網址加 `?slow=1` 會讓遊戲頁晚 3 秒才載入完成，加 `?fail=1` 會讓它載入失敗；這兩種情況下，replay 的答案分別得到 `game is loading` 和 `game failed to load`。啟動時會把 `games/` 複製到暫存資料夾，所以改了 `games/` 底下的檔案要重開 dev server |
 | `--replay TEXT:AUTHOR ...` | 每次有頁面連上來，就依序把這些答案送給頁面，像是 Discord 上有人打字。TEXT 是答案，AUTHOR 是發話者名字（以最後一個冒號分開），可以寫多組：`--replay 台大:Alice 師大:Bob` |
 | `--replay-interval` | 兩個答案之間隔幾秒，預設 2 |
 

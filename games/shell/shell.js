@@ -1,14 +1,12 @@
 import { createLocalRoom } from '../shared/localroom.js';
 
 // Shell page: one tab per game, one iframe per game, the single Discord bridge connection, and
-// the local room that matches answers and keeps the state of every game whose page has gameView.
-// A page that still has gameApi matches answers and keeps its state itself.
+// the local room that matches answers and keeps the state of every game. A game page only shows
+// its snapshot and events (window.gameView; see the contract in shared/gamekit.js).
 (() => {
   'use strict';
 
   const REGISTRY_URL = '/shell/games.json';
-  // The only statuses a game may return from guess(); see the contract in shared/gamekit.js.
-  const GUESS_STATUSES = ['correct', 'already', 'wrong'];
 
   const tabsEl = document.getElementById('tabs');
   const stageEl = document.getElementById('stage');
@@ -20,9 +18,6 @@ import { createLocalRoom } from '../shared/localroom.js';
   // key -> { iframe, loaded, view, viewState, unsubscribe }. view is the gameView of the page the
   // frame loaded last; viewState is 'ready' once that page got its snapshot, or 'failed'.
   const frames = new Map();
-  // gameApi object -> 'pending' | 'ready' | 'failed'. Keyed by the object, so a game
-  // that reloads itself (new gameApi) starts over as pending.
-  const readiness = new WeakMap();
   const roomLoads = new Map(); // key -> promise while that game's rules and answers load
   let current = null;
   const room = createLocalRoom({ current });
@@ -32,41 +27,20 @@ import { createLocalRoom } from '../shared/localroom.js';
   // ---------- talking to the games ----------
 
   // Always read the page's object afresh: a game reloading its own frame replaces it.
-  function pageObject(key, name) {
+  function viewOf(key) {
     const frame = frames.get(key);
     if (!frame) return null;
     try {
       const win = frame.iframe.contentWindow;
-      return (win && win[name]) || null;
+      return (win && win.gameView) || null;
     } catch (err) {
       console.error(`[shell] cannot reach the ${key} frame`, err);
       return null;
     }
   }
 
-  const apiOf = (key) => pageObject(key, 'gameApi');
-  const viewOf = (key) => pageObject(key, 'gameView');
-
-  function readinessOf(key, api) {
-    if (!readiness.has(api)) {
-      readiness.set(api, 'pending');
-      Promise.resolve(api.ready).then(
-        () => {
-          readiness.set(api, 'ready');
-          refreshStage();
-        },
-        (err) => {
-          readiness.set(api, 'failed');
-          console.error(`[shell] ${key} failed to load`, err);
-          refreshStage();
-        },
-      );
-    }
-    return readiness.get(api);
-  }
-
   function callGame(key, method, ...args) {
-    const page = viewOf(key) || apiOf(key);
+    const page = viewOf(key);
     if (!page || typeof page[method] !== 'function') return;
     try {
       page[method](...args);
@@ -136,32 +110,15 @@ import { createLocalRoom } from '../shared/localroom.js';
 
   // Discord guesses go to the game on screen at the moment they arrive.
   function answer(text, author) {
-    if (viewOf(current)) {
-      const state = viewStateOf(current);
-      if (state === 'failed') return { error: 'game failed to load' };
-      if (state !== 'ready') return { error: 'game is loading' };
-      return room.guess(text, author);
-    }
-    const api = apiOf(current);
-    if (!api || typeof api.guess !== 'function') return { error: 'game is loading' };
-    const state = readinessOf(current, api);
+    const state = viewStateOf(current);
     if (state === 'failed') return { error: 'game failed to load' };
     if (state !== 'ready') return { error: 'game is loading' };
-    const result = api.guess(text, author);
-    // Catch a game that breaks the contract here, before the bot scores its answer.
-    if (!result || typeof result !== 'object' || !GUESS_STATUSES.includes(result.status)) {
-      console.error(`[shell] ${current} returned an invalid result for a guess`, result);
-      return { error: 'game returned an invalid result' };
-    }
-    return result;
+    return room.guess(text, author);
   }
 
-  // Whether the game on screen takes text as one answer; a gameApi game without has() says no.
+  // Whether the game on screen takes text as one answer.
   function knows(text) {
-    if (viewOf(current)) return viewStateOf(current) === 'ready' && room.check(text);
-    const api = apiOf(current);
-    if (!api || typeof api.has !== 'function' || readinessOf(current, api) !== 'ready') return false;
-    return api.has(text) === true;
+    return viewStateOf(current) === 'ready' && room.check(text);
   }
 
   function setDiscordStatus(text, kind) {
@@ -169,9 +126,8 @@ import { createLocalRoom } from '../shared/localroom.js';
     if (current) showDiscordStatus(current);
   }
 
-  // A gameView page takes the connection state as setStatus, a gameApi page as setDiscordStatus.
   function showDiscordStatus(key) {
-    callGame(key, viewOf(key) ? 'setStatus' : 'setDiscordStatus', discordStatus.text, discordStatus.kind);
+    callGame(key, 'setStatus', discordStatus.text, discordStatus.kind);
   }
 
   // ---------- frames ----------
@@ -196,10 +152,8 @@ import { createLocalRoom } from '../shared/localroom.js';
     frame.loaded = true;
     detachView(frame);
     const view = viewOf(key);
-    const api = apiOf(key);
     if (view) attachView(key, frame, view);
-    else if (api) readinessOf(key, api);
-    else console.error(`[shell] ${key} has neither gameView nor gameApi; Discord guesses get "game is loading"`);
+    else console.error(`[shell] ${key} has no gameView; Discord guesses get "game is loading"`);
     if (key === current) {
       callGame(key, 'setActive', true);
       showDiscordStatus(key);
@@ -226,11 +180,9 @@ import { createLocalRoom } from '../shared/localroom.js';
     else showMessage(`「${title}」載入中…`);
 
     let notice = '';
-    const view = viewOf(current);
-    const api = apiOf(current);
-    if (frame.loaded && !view && !api) {
+    if (frame.loaded && !viewOf(current)) {
       notice = `「${title}」沒有提供作答介面，Discord 的答案暫時送不進這個遊戲。`;
-    } else if (view ? viewStateOf(current) === 'failed' : api && readiness.get(api) === 'failed') {
+    } else if (viewStateOf(current) === 'failed') {
       notice = `「${title}」載入失敗，Discord 的答案暫時送不進這個遊戲。請重新整理頁面再試一次。`;
     }
     noticeEl.textContent = notice;

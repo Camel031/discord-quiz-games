@@ -1,39 +1,41 @@
 // Helpers shared by the shell page and the game pages. Classic script: sets window.GameKit.
 //
-// Game page contract. The shell (games/shell/shell.js) loads every game in an iframe and
-// talks to it only through window.gameApi. A game page must provide:
+// Game page contract. The shell (games/shell/shell.js) loads every game in an iframe. The shell's
+// local room (games/shared/localroom.js) matches the answers and keeps every game's state; a game
+// page only shows that state. The shell talks to the page through window.gameView, and the page
+// talks back through host.send. A game page must provide:
 //
-//   window.gameApi = { key, ready, guess, has, setActive, setDiscordStatus }
+//   window.gameView = { key, ready, load, apply, setActive, setStatus }
 //
-//   - Set window.gameApi synchronously while the page script runs, not after the data has
+//   - Set window.gameView synchronously while the page script runs, not after the data has
 //     loaded: the shell looks for it as soon as the frame fires its load event. A page that
-//     reloads itself creates a new gameApi, and the shell picks that one up.
+//     reloads itself creates a new gameView, and the shell picks that one up.
 //   - key: the game's key, equal to its entry in games/shell/games.json (also the key the
 //     bot uses, for example 'universities').
-//   - ready: a Promise. Resolve it once the game can take guesses; reject it if loading
-//     failed. Until then the shell answers Discord guesses with "game is loading", and after
-//     a rejection with "game failed to load".
-//   - guess(text, author): try one answer and return
-//       { game, status, gained, message, found, total }
-//     status is 'correct', 'already' or 'wrong'. gained is the score for this guess (0
-//     unless status is 'correct'). game must equal key: the bot scores the guess under
-//     result["game"], so any other value credits the points to the wrong game. message is a
-//     short description of the outcome, which the bot writes to its log. found and total are
-//     the current progress. Return the object
-//     synchronously. If the value is not an object, or its status is none of the three, the
-//     shell sends the bot { error: 'game returned an invalid result' } instead and logs the
-//     value with console.error.
-//   - has(text): optional. Return true when guess(text) would find an answer, without
-//     guessing it: no score, no feed line, no clock. Before the bot joins an English name
-//     and a Chinese word typed with a space between them ("Clash 高雄") into one guess, it
-//     asks about the pair and about each word (see join_scripts in scores.py); a game
-//     without has() always gets such words as separate guesses.
+//   - ready: a Promise. Resolve it once the page can draw a snapshot (its own files are
+//     loaded); reject it if loading failed. The shell also loads <path>rules.js and
+//     <path>answers.json for the room. Until the page and the room's data are both ready, the
+//     shell answers Discord guesses with "game is loading", and after a failure of either with
+//     "game failed to load".
+//   - load(snapshot, host): called once when ready and the room's data are in, and again
+//     after the page reloads itself. Clear the screen and draw the snapshot, without
+//     animations. host.send(command) returns a Promise: it resolves to the command's result
+//     (only { action: 'guess', text } has one: { game, status, gained, message, found,
+//     total }) and rejects for an unknown action. Commands: guess, start, finish, reveal,
+//     restart, hint (with item).
+//   - apply(event): called for each later event of this game, in order. Never call
+//     host.send from inside apply: the room is still emitting the event.
 //   - setActive(active): the shell calls it with true when this game is on screen and false
-//     when another one is, and again after the game's frame loads. Any clock should run
-//     only while active, and the answer input can take focus when it becomes true.
-//   - setDiscordStatus(text, kind): the Discord connection state to show; kind is '', 'on'
-//     or 'off'. The shell calls it when the game is shown, when its frame loads and whenever
-//     the bridge connection state changes, so expect repeated calls with the same text.
+//     when another one is, and again after the game's frame loads. The answer input can take
+//     focus when it becomes true. The room pauses and runs the clock itself.
+//   - setStatus(text, kind): the Discord connection state to show; kind is '', 'on' or 'off'.
+//     The shell calls it when the game is shown, when its frame loads and whenever the bridge
+//     connection state changes, so expect repeated calls with the same text.
+//
+// Snapshot (the argument of load) and RoomEvent (the argument of apply) are built by
+// games/shared/localroom.js; see its snapshot() and emit() for the fields. A page opened
+// outside the shell runs its own room with runStandalone (games/shared/standalone.js).
+// Answer normalization is games/shared/norm.js, which rules.js files import.
 (() => {
   'use strict';
 
@@ -41,20 +43,6 @@
   // Close code the bridge uses when a newer tab takes over the connection.
   const TAKEN_OVER = 4000;
   const DEFAULT_PORT = '8765';
-
-  /**
-   * Normalize a guess or alias for comparison. Must match textnorm.norm in Python;
-   * games/shared/norm_cases.json holds the cases both sides are checked against.
-   */
-  function norm(text) {
-    return String(text)
-      .replace(/台/g, '臺')
-      .replace(/恒/g, '恆')
-      .normalize('NFKD')
-      .replace(/\p{Mn}/gu, '')
-      .toLowerCase()
-      .replace(/\s+/g, '');
-  }
 
   /**
    * Connect to the Discord bridge at ws://<page host>:<?ws= or 8765>.
@@ -151,5 +139,5 @@
     return { hello };
   }
 
-  window.GameKit = { norm, connectBridge };
+  window.GameKit = { connectBridge };
 })();
