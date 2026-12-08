@@ -181,7 +181,6 @@
   .dot.found.bonus.ended { fill: #b59f55; }
   .dot.revealed { fill: transparent; stroke: var(--pink); stroke-dasharray: 2 2; }
   .dot.revealed.bonus { stroke: var(--gold); }
-  .dot.unseen { display: none; }
   .ripple { fill: none; stroke: var(--lime); vector-effect: non-scaling-stroke; pointer-events: none; }
   .ripple.bonus { stroke: var(--gold); }
   .label {
@@ -773,7 +772,7 @@
     <p class="rack-summary" id="rackSummary">仍在辦 0 條，已停辦 0 條，其中 Bonus 0 條</p>
     <div class="rack-body">
       <ol class="bands" id="bands"></ol>
-      <p class="rack-empty" id="rackEmpty">還沒有手環。答對一個音樂祭，這裡就會多一條。</p>
+      <p class="rack-empty" id="rackEmpty" hidden>還沒有手環。答對一個音樂祭，這裡就會多一條。</p>
     </div>
   </aside>
 
@@ -781,12 +780,12 @@
     <section>
       <h2>本場排行</h2>
       <ol class="ranking" id="ranking"></ol>
-      <p class="empty" id="rankingEmpty">第一個答對的人會出現在這裡。</p>
+      <p class="empty" id="rankingEmpty" hidden>第一個答對的人會出現在這裡。</p>
     </section>
     <section>
       <h2>即時作答</h2>
       <ul class="feed" id="feed"></ul>
-      <p class="empty" id="feedEmpty">還沒有人作答。Discord 或這裡輸入的答案都會列在這裡。</p>
+      <p class="empty" id="feedEmpty" hidden>還沒有人作答。Discord 或這裡輸入的答案都會列在這裡。</p>
     </section>
     <section class="actions">
       <button type="button" class="btn" id="revealBtn" disabled>公布解答</button>
@@ -825,6 +824,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.9.0/d3.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/topojson-client@3.1.0/dist/topojson-client.min.js"></script>
 <script src="/shared/gamekit.js"></script>
-<script src="game.js"></script>
+<script type="module" src="game.js"></script>
 </body>
 </html>
