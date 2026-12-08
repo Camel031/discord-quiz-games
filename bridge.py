@@ -46,6 +46,8 @@ class GameBridge:
         self._client: ServerConnection | None = None
         self._pending: dict[str, tuple[asyncio.Future[dict[str, Any]], ServerConnection]] = {}
         self._checks: dict[str, tuple[asyncio.Future[bool], ServerConnection]] = {}
+        # Connections whose hello said they answer checks; pages from before checks existed do not.
+        self._check_clients: set[ServerConnection] = set()
         self._late: dict[str, tuple[Any, ServerConnection]] = {}
         self._background: set[asyncio.Task[None]] = set()
         self._server: Server | None = None
@@ -53,6 +55,11 @@ class GameBridge:
     @property
     def connected(self) -> bool:
         return self._client is not None
+
+    @property
+    def checks_supported(self) -> bool:
+        """True when the connected page said in its hello that it answers check()."""
+        return self._client is not None and self._client in self._check_clients
 
     async def start(self) -> None:
         # Only the game page may connect, so other websites cannot read chat or fake results.
@@ -96,13 +103,16 @@ class GameBridge:
     async def check(self, text: str) -> bool:
         """Ask the game page whether text is one of its answers, without guessing it.
 
-        A page that cannot tell says no. So does a page that does not answer in
-        time (one loaded before checks existed ignores the question), after a
-        logged warning; the caller then guesses the words one by one.
+        A page whose hello did not offer checks (one loaded before they existed)
+        is not asked and counts as no, so it gets the words one by one as before.
+        A page that cannot tell says no, and so does one that does not answer in
+        time, after a logged warning.
         """
         client = self._client
         if client is None:
             raise BridgeError("game page is not connected")
+        if client not in self._check_clients:
+            return False
         check_id = uuid4().hex
         future: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._checks[check_id] = (future, client)
@@ -128,7 +138,7 @@ class GameBridge:
             task.add_done_callback(self._background.discard)
         try:
             async for raw in ws:
-                self._on_message(raw)
+                self._on_message(raw, ws)
         except ConnectionClosed:
             pass
         finally:
@@ -146,6 +156,7 @@ class GameBridge:
         for guess_id, (_, conn) in list(self._late.items()):
             if conn is ws:
                 del self._late[guess_id]
+        self._check_clients.discard(ws)
 
     def _set_game(self, game: str) -> None:
         if game != self.game:
@@ -154,11 +165,15 @@ class GameBridge:
             # Progress belonged to the previous game.
             self.progress = None
 
-    def _on_message(self, raw: str | bytes) -> None:
+    def _on_message(self, raw: str | bytes, ws: ServerConnection) -> None:
         try:
             msg = json.loads(raw)
             if msg.get("type") == "hello":
                 self._set_game(str(msg.get("game") or UNKNOWN_GAME))
+                if msg.get("checks") is True:
+                    self._check_clients.add(ws)
+                else:
+                    self._check_clients.discard(ws)
                 return
             if msg.get("type") == "checked":
                 check = self._checks.get(str(msg["id"]))

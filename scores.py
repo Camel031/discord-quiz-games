@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -69,38 +70,67 @@ def _split_chunk(chunk: str) -> list[tuple[str, str]] | None:
     return answers
 
 
-def _pair_scripts(items: list[tuple[str, str]]) -> list[tuple[str, ...]]:
-    """Group an English answer with the Chinese word right next to it, each word in one pair at most."""
-    groups: list[tuple[str, ...]] = []
-    i = 0
-    while i < len(items):
-        if i + 1 < len(items) and {items[i][1], items[i + 1][1]} == {"latin", "cjk"}:
-            groups.append((items[i][0], items[i + 1][0]))
-            i += 2
-        else:
-            groups.append((items[i][0],))
-            i += 1
-    return groups
+def parse_guess_words(text: str) -> list[list[tuple[str, str]]]:
+    """Split a chat message like parse_guesses, keeping where the commas were and each answer's script.
 
-
-def parse_guess_groups(text: str) -> list[tuple[str, ...]]:
-    """Split a chat message like parse_guesses, keeping possible two-word answers together.
-
-    An English answer and a Chinese word with only spaces between them come as a
-    pair, such as ("Clash", "高雄"): together they may be one answer (a chain's
-    branch, "Clash 高雄") or two ("台北 Banqiao"). The bot asks the game page
-    which. Every other answer is a group of one. The same rules and limits as in
-    parse_guesses apply, and a group repeated in one message is dropped.
+    Returns one list per comma-separated part, holding (answer, kind) in order,
+    kind being "latin", "cjk" or "mixed": "Clash 高雄, 大庫" gives
+    [[("Clash", "latin"), ("高雄", "cjk")], [("大庫", "cjk")]]. join_scripts turns a
+    part into guesses. The same rules and limits as in parse_guesses apply, and a
+    message that is not guesses gives []. Repeated answers are kept.
     """
-    groups: list[tuple[str, ...]] = []
+    parts: list[list[tuple[str, str]]] = []
     for chunk in _SEPARATORS.split(unicodedata.normalize("NFKC", text).strip()):
-        items = _split_chunk(chunk)
-        if items is None:
+        words = _split_chunk(chunk)
+        if words is None:
             return []
-        groups.extend(_pair_scripts(items))
-    if sum(len(group) for group in groups) > MAX_TOKENS_PER_MESSAGE:
+        if words:
+            parts.append(words)
+    if sum(len(words) for words in parts) > MAX_TOKENS_PER_MESSAGE:
         return []
-    return list(dict.fromkeys(groups))
+    return parts
+
+
+async def join_scripts(words: list[tuple[str, str]], known: Callable[[str], Awaitable[bool]]) -> list[str]:
+    """Turn one part from parse_guess_words into guesses.
+
+    An English answer and the Chinese word next to it ("Clash 高雄", "高雄 Clash")
+    become one guess, joined with a space, when known(joined) says the pair is an
+    answer and the two words are not both answers on their own ("北流 Live House D"
+    stays two guesses, worth two points). English pairs with the Chinese word after
+    it first, so "河岸留言 Clash 高雄" gives "河岸留言" and "Clash 高雄". Each text is
+    passed to known at most once per call; its errors propagate.
+    """
+    answers: dict[str, bool] = {}
+
+    async def is_answer(text: str) -> bool:
+        if text not in answers:
+            answers[text] = await known(text)
+        return answers[text]
+
+    async def is_one_answer(first: str, second: str) -> bool:
+        return await is_answer(f"{first} {second}") and not (await is_answer(first) and await is_answer(second))
+
+    guesses: list[str] = []
+    i = 0
+    while i < len(words):
+        text, kind = words[i]
+        if i + 1 < len(words) and {kind, words[i + 1][1]} == {"latin", "cjk"}:
+            following = words[i + 1][0]
+            # Chinese, English, Chinese: the English word may belong with the Chinese word after it.
+            taken = (
+                kind == "cjk"
+                and i + 2 < len(words)
+                and words[i + 2][1] == "cjk"
+                and await is_one_answer(following, words[i + 2][0])
+            )
+            if not taken and await is_one_answer(text, following):
+                guesses.append(f"{text} {following}")
+                i += 2
+                continue
+        guesses.append(text)
+        i += 1
+    return guesses
 
 
 def parse_guesses(text: str) -> list[str]:
@@ -122,7 +152,7 @@ def parse_guesses(text: str) -> list[str]:
     NFKC text.
     """
     # Keep order, drop duplicates within one message.
-    return list(dict.fromkeys(answer for group in parse_guess_groups(text) for answer in group))
+    return list(dict.fromkeys(answer for words in parse_guess_words(text) for answer, _ in words))
 
 
 @dataclass

@@ -24,9 +24,10 @@
 //     shell sends the bot { error: 'game returned an invalid result' } instead and logs the
 //     value with console.error.
 //   - has(text): optional. Return true when guess(text) would find an answer, without
-//     guessing it: no score, no feed line, no clock. The bot asks before it joins an
-//     English name and a Chinese word typed with a space between them ("Clash 高雄") into
-//     one guess; a game without has() always gets such words as separate guesses.
+//     guessing it: no score, no feed line, no clock. Before the bot joins an English name
+//     and a Chinese word typed with a space between them ("Clash 高雄") into one guess, it
+//     asks about the pair and about each word (see join_scripts in scores.py); a game
+//     without has() always gets such words as separate guesses.
 //   - setActive(active): the shell calls it with true when this game is on screen and false
 //     when another one is, and again after the game's frame loads. Any clock should run
 //     only while active, and the answer input can take focus when it becomes true.
@@ -60,7 +61,8 @@
    *
    * getGame() names the game shown now; it is sent in every hello.
    * onGuess(text, author) returns the result fields for one guess.
-   * onCheck(text), optional, says whether text is an answer without guessing it.
+   * onCheck(text), optional, says whether text is an answer without guessing it. When it is
+   * given, every hello tells the bot that this page answers checks.
    * onStatus(text, kind) receives the connection state; kind is '', 'on' or 'off'.
    * Call hello() after switching games so the bot learns the new game key.
    */
@@ -80,7 +82,8 @@
 
     function hello() {
       if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: 'hello', game: getGame() }));
+        // checks: this page answers 'check' messages, so the bot may ask before joining words.
+        socket.send(JSON.stringify({ type: 'hello', game: getGame(), checks: typeof onCheck === 'function' }));
       }
     }
 

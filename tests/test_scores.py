@@ -1,7 +1,10 @@
+import asyncio
 import json
 from pathlib import Path
 
-from scores import LEGACY_GAME, Scoreboard, parse_guess_groups, parse_guesses
+import pytest
+
+from scores import LEGACY_GAME, Scoreboard, join_scripts, parse_guess_words, parse_guesses
 
 
 def test_parse_single_guess() -> None:
@@ -110,29 +113,73 @@ def test_parse_accepts_mixed_script_token() -> None:
     assert parse_guesses("Taipei Legacy台中 Banqiao") == ["Taipei", "Legacy台中", "Banqiao"]
 
 
-def test_groups_pair_an_english_name_with_the_chinese_word_next_to_it() -> None:
-    # "Clash 高雄" may be one answer (a chain's branch); the bot asks the page before joining.
-    assert parse_guess_groups("Clash 高雄") == [("Clash", "高雄")]
-    assert parse_guess_groups("高雄 Clash") == [("高雄", "Clash")]
-    assert parse_guess_groups("Live Warehouse 大庫") == [("Live Warehouse", "大庫")]
-    assert parse_guess_groups("Clash 高雄 Clash 新北") == [("Clash", "高雄"), ("Clash", "新北")]
-    # Each word joins one pair at most, taken from the left.
-    assert parse_guess_groups("台北 Banqiao 新竹") == [("台北", "Banqiao"), ("新竹",)]
+def test_words_keep_parts_and_scripts() -> None:
+    assert parse_guess_words("Clash 高雄, 大庫") == [[("Clash", "latin"), ("高雄", "cjk")], [("大庫", "cjk")]]
+    assert parse_guess_words("Live Warehouse 大庫") == [[("Live Warehouse", "latin"), ("大庫", "cjk")]]
+    assert parse_guess_words("Legacy台中 高雄") == [[("Legacy台中", "mixed"), ("高雄", "cjk")]]
+    # Repeats are kept here; the bot guesses each text once per message.
+    assert parse_guess_words("台大 台大") == [[("台大", "cjk"), ("台大", "cjk")]]
+    assert parse_guess_words(", 大庫,") == [[("大庫", "cjk")]]
 
 
-def test_groups_keep_words_apart_otherwise() -> None:
-    assert parse_guess_groups("Clash, 高雄") == [("Clash",), ("高雄",)]
-    assert parse_guess_groups("大庫 小庫") == [("大庫",), ("小庫",)]
-    assert parse_guess_groups("Taipei Main Station") == [("Taipei Main Station",)]
-    # A word that already mixes both scripts is an answer by itself.
-    assert parse_guess_groups("Legacy台中 高雄") == [("Legacy台中",), ("高雄",)]
-    assert parse_guess_groups("板橋 123") == []
-    assert parse_guess_groups(" ".join(["Clash 高雄"] * 6)) == []
+def test_words_follow_the_parse_guesses_rules() -> None:
+    assert parse_guess_words("板橋 123") == []
+    assert parse_guess_words("   ") == []
+    assert parse_guess_words(" ".join(["Clash 高雄"] * 6)) == []
+    assert parse_guess_words(" ".join(["Clash 高雄"] * 5)) != []
 
 
 def test_parse_guesses_lists_both_words_of_a_pair() -> None:
     assert parse_guesses("Clash 高雄") == ["Clash", "高雄"]
     assert parse_guesses("Clash 高雄 Clash 新北") == ["Clash", "高雄", "新北"]
+
+
+def join(text: str, answers: set[str]) -> tuple[list[str], list[str]]:
+    """join_scripts on the single part of text; returns (guesses, texts asked about)."""
+    asked: list[str] = []
+
+    async def known(candidate: str) -> bool:
+        asked.append(candidate)
+        return candidate in answers
+
+    (words,) = parse_guess_words(text)
+    return asyncio.run(join_scripts(words, known)), asked
+
+
+def test_join_makes_a_chain_branch_one_guess() -> None:
+    assert join("Clash 高雄", {"Clash 高雄"}) == (["Clash 高雄"], ["Clash 高雄", "Clash"])
+    assert join("高雄 Clash", {"高雄 Clash"})[0] == ["高雄 Clash"]
+    assert join("Legacy 台中 Clash 高雄", {"Legacy 台中", "Clash 高雄"})[0] == ["Legacy 台中", "Clash 高雄"]
+
+
+def test_join_keeps_words_apart_when_the_pair_is_no_answer() -> None:
+    assert join("台北 Banqiao", {"台北"}) == (["台北", "Banqiao"], ["台北 Banqiao"])
+    assert join("大庫 小庫", {"大庫", "小庫"}) == (["大庫", "小庫"], [])
+    assert join("Legacy台中 高雄", {"Legacy台中 高雄"}) == (["Legacy台中", "高雄"], [])
+
+
+def test_join_pairs_english_with_the_chinese_word_after_it_first() -> None:
+    guesses, asked = join("河岸留言 Clash 高雄", {"河岸留言", "Clash 高雄"})
+    assert guesses == ["河岸留言", "Clash 高雄"]
+    # Each text is asked about once, although both pairs around "Clash" were considered.
+    assert len(asked) == len(set(asked))
+    assert join("台北 Banqiao 新竹", set())[0] == ["台北", "Banqiao", "新竹"]
+    # With no pair to the right, English still pairs with the Chinese word before it.
+    assert join("河岸留言 高雄 Clash", {"高雄 Clash"})[0] == ["河岸留言", "高雄 Clash"]
+
+
+def test_join_keeps_two_answers_that_each_count_on_their_own() -> None:
+    answers = {"北流", "Live House D", "北流 Live House D"}
+    assert join("北流 Live House D", answers)[0] == ["北流", "Live House D"]
+
+
+def test_join_lets_errors_through() -> None:
+    async def broken(candidate: str) -> bool:
+        raise RuntimeError("page went away")
+
+    (words,) = parse_guess_words("Clash 高雄")
+    with pytest.raises(RuntimeError):
+        asyncio.run(join_scripts(words, broken))
 
 
 def test_parse_accepts_long_school_names() -> None:

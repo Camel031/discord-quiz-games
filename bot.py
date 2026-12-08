@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 import webserver
 from bridge import GAME_ORIGIN, BridgeError, GameBridge
-from scores import LEGACY_GAME, PlayerStats, Scoreboard, parse_guess_groups
+from scores import LEGACY_GAME, PlayerStats, Scoreboard, join_scripts, parse_guess_words
 
 log = logging.getLogger("dc_bridge")
 
@@ -108,29 +108,39 @@ class GuessBot(discord.Client):
         if content.startswith("!"):
             await self.handle_command(message, content)
             return
-        groups = parse_guess_groups(content)
-        if not groups:
+        parts = parse_guess_words(content)
+        if not parts:
             return
 
         statuses: set[str] = set()
         owner = (message.author.id, message.author.display_name)
-        for group in groups:
+        # The same text twice in one message is guessed once ("台大 NTU 台大").
+        sent: set[str] = set()
+        for words in parts:
             try:
-                for guess in await self.guesses_for(group):
-                    result = await self.bridge.submit(guess, owner=owner, author=message.author.display_name)
-                    gained = result["gained"]
-                    self.board.record(
-                        result["game"], message.author.id, message.author.display_name, gained,
-                        already=result["status"] == "already",
-                    )
-                    statuses.add(result["status"])
-                    log.info(
-                        "[%s] %s guessed %r: +%d (%s)", result["game"], message.author, guess, gained, result["message"]
-                    )
+                guesses = await join_scripts(words, self.bridge.check)
             except BridgeError as exc:
-                log.warning("guess %r from %s failed: %s", " ".join(group), message.author, exc)
+                text = " ".join(word for word, _ in words)
+                log.warning("asking whether %r from %s is one answer failed: %s", text, message.author, exc)
                 await self.notify_offline(message.channel, str(exc))
                 return
+            for guess in guesses:
+                if guess in sent:
+                    continue
+                sent.add(guess)
+                try:
+                    result = await self.bridge.submit(guess, owner=owner, author=message.author.display_name)
+                except BridgeError as exc:
+                    log.warning("guess %r from %s failed: %s", guess, message.author, exc)
+                    await self.notify_offline(message.channel, str(exc))
+                    return
+                gained = result["gained"]
+                self.board.record(
+                    result["game"], message.author.id, message.author.display_name, gained,
+                    already=result["status"] == "already",
+                )
+                statuses.add(result["status"])
+                log.info("[%s] %s guessed %r: +%d (%s)", result["game"], message.author, guess, gained, result["message"])
 
         if self.react:
             for status, emoji in REACTIONS.items():
@@ -152,18 +162,6 @@ class GuessBot(discord.Client):
         if progress[0] >= progress[1] and game not in self._finish_announced:
             self._finish_announced.add(game)
             await message.channel.send("Everything unlocked! Final standings:\n" + self.leaderboard_text(game))
-
-    async def guesses_for(self, group: tuple[str, ...]) -> list[str]:
-        """The guesses to send for one group from parse_guess_groups.
-
-        An English name and a Chinese word typed side by side ("Clash 高雄") are
-        one guess when the game page knows them as one answer, else one guess each.
-        """
-        if len(group) == 2:
-            joined = " ".join(group)
-            if await self.bridge.check(joined):
-                return [joined]
-        return list(group)
 
     def credit_late_result(self, owner: tuple[int, str], result: dict[str, Any]) -> None:
         user_id, name = owner

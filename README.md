@@ -43,7 +43,9 @@
   - 英文字可以夾數字、重音字母和名稱裡常見的符號 `' . & @ + ! · × -`，例如 `S2O`、`Bogotá`、`Oh! Shake It!`、`mini@amba`。比對時會忽略重音，所以 `Bogota` 也算對。
   - 相鄰的英文字會合成一個答案（`Taipei Main Station`），所以多個英文答案要用逗號分開：`Taipei, Banqiao`。單獨的數字或單獨的 `& @ + × · -` 夾在英文字旁邊時，會跟著併成同一個答案，例如 `Super 346`、`TaiNEX 1`、`Pub & Bar`。英文答案連空白最多 64 字元。
   - 中英混打時，中文詞會自動切開，例如 `西門 Formosa Boulevard 左營` 是三個答案。中英文黏在一起的詞算一個答案，例如 `Legacy台中`（最多 30 字）。
-  - 英文答案和中文詞之間只隔空白時（`Clash 高雄`、`高雄 Clash`），bot 會先問網頁合起來是不是一個答案：是就當一題送出，不是就照上一條拆開。這個詢問不算作答，不扣分也不會出現在作答紀錄。每個詞只跟緊鄰的一個詞合併，從左邊開始配對，所以 `台北 Banqiao 新竹` 只會問 `台北 Banqiao`。中間有逗號或頓號的（`Clash, 高雄`）不會合併。這段在 `scores.py` 的 `parse_guess_groups` 和 `bot.py` 的 `guesses_for`；網頁端每個遊戲提供 `has()`，介面說明在 `games/shared/gamekit.js`。
+  - 英文答案和中文詞之間只隔空白時（`Clash 高雄`、`高雄 Clash`），bot 會先問網頁合起來是不是一個答案：是就當一題送出，不是就照上一條拆開。兩個詞各自也都是答案時（`北流 Live House D`）照樣拆開，兩題都算分。英文詞前後都有中文詞時，先試跟後面的合併，所以 `河岸留言 Clash 高雄` 會送出 `河岸留言` 和 `Clash 高雄`。這些詢問不算作答，不扣分也不會出現在作答紀錄。中間有逗號或頓號的（`Clash, 高雄`）不會合併。
+  - 同一則訊息裡重複的答案只送一次（`台大 NTU 台大` 只送 `台大`、`NTU`）。
+  - 合併規則在 `scores.py` 的 `parse_guess_words`、`join_scripts`，送出在 `bot.py` 的 `on_message`；網頁端每個遊戲提供 `has()`，介面說明在 `games/shared/gamekit.js`。網頁連上 bot 時會在 hello 裡說明自己能回答這種詢問；更新前就開著、沒重新整理的分頁不會說，bot 就不問，直接拆開。
   - 連鎖店（全台 live house 遊戲會用到）要把品牌和分店一起打，例如 `LegacyTera`、`Legacy Tera`、`Legacy台中`、`Legacy 台中`、`Clash 高雄`、`河岸留言西門紅樓`。品牌有兩間以上分店時，只打品牌名（`Legacy`）不算答案。
   - 訊息會先經過 Unicode NFKC 正規化再切詞，所以全形的英文字、數字、逗號和空白也能用，例如 `Ｓ２Ｏ` 會當成 `S2O`。
   - 比對時忽略空白和大小寫，台、臺視為相同，恒、恆也視為相同（`恒春` 和 `恆春` 是同一個答案）。這套規則在 `textnorm.py`（Python 端）和 `games/shared/gamekit.js`（瀏覽器端）各有一份。Python 端用 pytest 對 `games/shared/norm_cases.json` 的案例測試；瀏覽器端沒有自動測試，是手動在瀏覽器 console 用同一組案例檢查過。要改規則時三個檔案一起改，改完重跑 pytest，並在瀏覽器 console 再手動檢查一次。

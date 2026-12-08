@@ -1,5 +1,6 @@
 import asyncio
 import json
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -102,13 +103,27 @@ def test_submit_without_page_raises() -> None:
     run(scenario())
 
 
+async def until(condition: Callable[[], bool], deadline: float = 2.0) -> None:
+    """Wait until condition() holds, instead of sleeping a fixed time; fail after deadline seconds."""
+    loop = asyncio.get_running_loop()
+    end = loop.time() + deadline
+    while not condition():
+        if loop.time() > end:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.01)
+
+
+CHECKING_HELLO = json.dumps({"type": "hello", "game": "livehouses", "checks": True})
+
+
 def test_check_asks_the_page_without_guessing() -> None:
     async def scenario() -> tuple[dict[str, Any], bool, bool]:
         bridge = GameBridge(port=PORT)
         await bridge.start()
         try:
             async with connect(f"ws://127.0.0.1:{PORT}", origin=GAME_ORIGIN) as ws:
-                await asyncio.sleep(0.05)
+                await ws.send(CHECKING_HELLO)
+                await until(lambda: bridge.checks_supported)
                 known = asyncio.create_task(bridge.check("Clash 高雄"))
                 msg = json.loads(await ws.recv())
                 await ws.send(json.dumps({"type": "checked", "id": msg["id"], "known": True}))
@@ -124,19 +139,66 @@ def test_check_asks_the_page_without_guessing() -> None:
     assert known is True and unknown is False
 
 
+def test_check_skips_pages_that_do_not_offer_it() -> None:
+    async def scenario() -> tuple[bool, bool, float]:
+        bridge = GameBridge(port=PORT, timeout=5.0)
+        await bridge.start()
+        try:
+            # A page from before checks existed says hello without "checks".
+            async with connect(f"ws://127.0.0.1:{PORT}", origin=GAME_ORIGIN) as ws:
+                await ws.send(json.dumps({"type": "hello", "game": "livehouses"}))
+                await until(lambda: bridge.game == "livehouses")
+                loop = asyncio.get_running_loop()
+                start = loop.time()
+                known = await bridge.check("Clash 高雄")
+                elapsed = loop.time() - start
+                # Nothing was sent to the page.
+                with pytest.raises(TimeoutError):
+                    await asyncio.wait_for(ws.recv(), 0.1)
+                return bridge.checks_supported, known, elapsed
+        finally:
+            await bridge.close()
+
+    supported, known, elapsed = run(scenario())
+    assert supported is False and known is False
+    assert elapsed < 0.5
+
+
 def test_check_counts_a_silent_page_as_no() -> None:
     async def scenario() -> bool:
         bridge = GameBridge(port=PORT, timeout=0.1)
         await bridge.start()
         try:
-            # A page from before checks existed ignores the message.
-            async with connect(f"ws://127.0.0.1:{PORT}", origin=GAME_ORIGIN):
-                await asyncio.sleep(0.05)
+            async with connect(f"ws://127.0.0.1:{PORT}", origin=GAME_ORIGIN) as ws:
+                await ws.send(CHECKING_HELLO)
+                await until(lambda: bridge.checks_supported)
                 return await bridge.check("Clash 高雄")
         finally:
             await bridge.close()
 
     assert run(scenario()) is False
+
+
+def test_disconnect_fails_pending_check_quickly() -> None:
+    async def scenario() -> float:
+        bridge = GameBridge(port=PORT, timeout=5.0)
+        await bridge.start()
+        try:
+            ws = await connect(f"ws://127.0.0.1:{PORT}", origin=GAME_ORIGIN, close_timeout=0.1)
+            await ws.send(CHECKING_HELLO)
+            await until(lambda: bridge.checks_supported)
+            check = asyncio.create_task(bridge.check("Clash 高雄"))
+            await ws.recv()
+            loop = asyncio.get_running_loop()
+            start = loop.time()
+            await ws.close()
+            with pytest.raises(BridgeError, match="disconnected"):
+                await check
+            return loop.time() - start
+        finally:
+            await bridge.close()
+
+    assert run(scenario()) < 1.0
 
 
 def test_check_without_page_raises() -> None:

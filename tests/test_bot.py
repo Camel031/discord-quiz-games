@@ -3,7 +3,7 @@ import types
 from typing import Any
 
 from bot import GuessBot
-from bridge import GameBridge
+from bridge import BridgeError, GameBridge
 from scores import LEGACY_GAME, Scoreboard
 
 
@@ -61,45 +61,76 @@ class FakeBridge:
     progress = None
     on_late_result = None
 
-    def __init__(self, answers: set[str]) -> None:
+    def __init__(self, answers: set[str], check_error: str = "") -> None:
         self.answers = answers
+        self.check_error = check_error
         self.checked: list[str] = []
         self.submitted: list[str] = []
 
     async def check(self, text: str) -> bool:
         self.checked.append(text)
+        if self.check_error:
+            raise BridgeError(self.check_error)
         return text in self.answers
 
     async def submit(self, text: str, owner: Any = None, author: str = "") -> dict[str, Any]:
+        already = text in self.submitted and text in self.answers
         self.submitted.append(text)
-        correct = text in self.answers
-        return {"game": self.game, "status": "correct" if correct else "wrong", "gained": int(correct), "message": ""}
+        correct = text in self.answers and not already
+        status = "already" if already else "correct" if correct else "wrong"
+        return {"game": self.game, "status": status, "gained": int(correct), "message": ""}
 
 
-def send_guess(answers: set[str], content: str) -> FakeBridge:
-    bridge = FakeBridge(answers)
-    bot = GuessBot(channel_id=0, bridge=bridge, board=Scoreboard(), react=False)  # type: ignore[arg-type]
+def send_guess(bridge: FakeBridge, content: str) -> tuple[Scoreboard, FakeChannel]:
+    board = Scoreboard()
+    bot = GuessBot(channel_id=0, bridge=bridge, board=board, react=False)  # type: ignore[arg-type]
+    # Let the offline notice through however long this machine has been up.
+    bot._last_offline_notice = float("-inf")
+    channel: Any = FakeChannel()
+    channel.id = 5
     author = types.SimpleNamespace(bot=False, id=1, display_name="Alice")
-    message: Any = types.SimpleNamespace(
-        author=author, guild=object(), channel=types.SimpleNamespace(id=5), content=content
-    )
+    message: Any = types.SimpleNamespace(author=author, guild=object(), channel=channel, content=content)
     asyncio.run(bot.on_message(message))
-    return bridge
+    return board, channel
 
 
 def test_english_name_and_chinese_word_are_one_guess_when_the_page_knows_them() -> None:
-    bridge = send_guess({"Clash 高雄"}, "Clash 高雄")
-    assert bridge.checked == ["Clash 高雄"]
+    bridge = FakeBridge({"Clash 高雄"})
+    send_guess(bridge, "Clash 高雄")
+    assert bridge.checked == ["Clash 高雄", "Clash"]
     assert bridge.submitted == ["Clash 高雄"]
 
 
 def test_pair_the_page_does_not_know_is_guessed_word_by_word() -> None:
-    bridge = send_guess({"台北"}, "台北 Banqiao")
+    bridge = FakeBridge({"台北"})
+    send_guess(bridge, "台北 Banqiao")
     assert bridge.checked == ["台北 Banqiao"]
     assert bridge.submitted == ["台北", "Banqiao"]
 
 
 def test_words_of_one_script_are_guessed_without_asking() -> None:
-    bridge = send_guess({"大庫", "小庫"}, "大庫 小庫")
+    bridge = FakeBridge({"大庫", "小庫"})
+    send_guess(bridge, "大庫 小庫")
     assert bridge.checked == []
     assert bridge.submitted == ["大庫", "小庫"]
+
+
+def test_branch_after_another_answer_is_still_joined() -> None:
+    bridge = FakeBridge({"河岸留言", "Clash 高雄"})
+    send_guess(bridge, "河岸留言 Clash 高雄")
+    assert bridge.submitted == ["河岸留言", "Clash 高雄"]
+
+
+def test_same_text_twice_in_one_message_is_guessed_once() -> None:
+    bridge = FakeBridge({"台大"})
+    board, _ = send_guess(bridge, "台大 NTU 台大")
+    assert bridge.submitted == ["台大", "NTU"]
+    stats = board.games["livehouses"][1]
+    assert (stats.attempts, stats.repeats) == (2, 0)
+
+
+def test_failed_check_stops_the_message_and_tells_the_chat() -> None:
+    bridge = FakeBridge({"Clash 高雄"}, check_error="game page disconnected")
+    _, channel = send_guess(bridge, "Clash 高雄")
+    assert bridge.submitted == []
+    assert len(channel.sent) == 1 and "game page disconnected" in channel.sent[0]
