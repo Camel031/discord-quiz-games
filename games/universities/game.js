@@ -1,3 +1,9 @@
+import { FEED_SIZE, LOCAL_PLAYER } from '../shared/localroom.js';
+import { runStandalone } from '../shared/standalone.js';
+
+// The page only shows the game. A local room (the shell's, or this page's own when it is opened
+// outside the shell) matches the answers and keeps the state; the page draws its snapshot and
+// events and sends it the host's commands.
 (() => {
   'use strict';
 
@@ -22,10 +28,8 @@
   const HIDDEN_COUNTIES = new Set(['連江縣']);
   const VIEW = { width: 800, height: 900 };
   const LABEL_ZOOM = 2.2;
-  const FEED_SIZE = 6;
   const RANK_SIZE = 5;
   const TOAST_MS = 2600;
-  const LOCAL_PLAYER = '本機';
   const RANKS = [
     [100, '全破，行走的招生簡章'],
     [80, '大學博覽會常客'],
@@ -35,7 +39,7 @@
     [0, '先去翻一下招生簡章'],
   ];
 
-  // Inside the shell page this game sits in an iframe and the shell owns the Discord connection.
+  // Inside the shell page this game sits in an iframe and the shell owns the room and the Discord connection.
   const embedded = window.parent !== window;
 
   const $ = (id) => document.getElementById(id);
@@ -44,58 +48,34 @@
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+  // What the page shows: load() rebuilds it from a snapshot and apply() changes it per event.
+  // Each school's own marks (found, by, item) are kept on its entry in `nodes`.
   const state = {
-    schools: [],
-    byId: new Map(),
-    aliasMap: new Map(),
-    found: new Map(), // id -> player who found it
-    scores: new Map(), // player -> schools found this round
-    feed: [],
+    schools: [], // public.json: id, category, county and coordinates, no names
     latest: null,
+    unlocked: [], // found ids, oldest first
     over: false,
     revealed: false,
-    active: true, // false while another game's tab is on screen
-    started: false, // the first answer attempt has happened
-    bankedMs: 0, // time counted before the clock last paused
-    runStart: null, // Date.now() when the clock last started running; null while paused or not started
-    stoppedAt: 0,
+    timer: { started: false, bankedMs: 0, runStart: null, stoppedMs: null }, // the room's clock
+    clockOffset: 0, // the room's time minus Date.now()
     timerId: null,
+    active: true, // false while another game's tab is on screen
+    host: null, // sends commands to the room; set by load()
     zoomK: 1,
   };
-  const nodes = new Map(); // id -> { dot, label, bubble, inset, x, y }
+  // id -> { dot, label, bubble, inset, x, y, found, by, item }. item is the school's record from the
+  // room (name, short, county...), known only once the school is found or the answers are revealed.
+  const nodes = new Map();
+  const isFound = (s) => nodes.get(s.id).found;
 
   // ---------- timer ----------
 
-  // The clock counts only while the game is on screen: it starts at the first answer attempt,
-  // pauses when the shell switches to another game, and never runs again after the paper is handed in.
-  function runTimer() {
-    if (!state.started || state.over || !state.active || state.runStart !== null) return;
-    state.runStart = Date.now();
-    state.timerId = setInterval(renderTimer, 1000);
-    renderTimer();
-  }
-
-  function pauseTimer() {
-    if (state.runStart === null) return;
-    state.bankedMs += Date.now() - state.runStart;
-    state.runStart = null;
-    clearInterval(state.timerId);
-    state.timerId = null;
-  }
-
-  function startTimer() {
-    state.started = true;
-    runTimer();
-  }
-
+  // The room runs the clock; the page shows it and counts the seconds while it runs.
   function elapsed() {
-    const running = state.runStart === null ? 0 : Date.now() - state.runStart;
-    return Math.floor((state.bankedMs + running) / 1000);
-  }
-
-  function stopTimer() {
-    pauseTimer();
-    state.stoppedAt = elapsed();
+    const { bankedMs, runStart, stoppedMs } = state.timer;
+    if (stoppedMs !== null) return Math.floor(stoppedMs / 1000);
+    const running = runStart === null ? 0 : Math.max(0, Date.now() + state.clockOffset - runStart);
+    return Math.floor((bankedMs + running) / 1000);
   }
 
   function formatTime(sec) {
@@ -106,7 +86,18 @@
   }
 
   function renderTimer() {
-    $('timer').textContent = formatTime(state.over ? state.stoppedAt : elapsed());
+    $('timer').textContent = formatTime(elapsed());
+  }
+
+  function setTimer(timer) {
+    state.timer = timer;
+    const running = timer.runStart !== null && timer.stoppedMs === null;
+    if (running && state.timerId === null) state.timerId = setInterval(renderTimer, 1000);
+    if (!running && state.timerId !== null) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
+    renderTimer();
   }
 
   // ---------- map ----------
@@ -156,8 +147,9 @@
         .on('mouseenter', (event) => showTip(event, s.id))
         .on('mousemove', (event) => moveTip(event))
         .on('mouseleave', hideTip);
-      const label = layer.labels.append('text').attr('class', 'label').attr('x', x).attr('y', y).text(s.short);
-      nodes.set(s.id, { ...nodes.get(s.id), dot, label, inset: isInset, x, y });
+      // The label gets its text only when the school is found or revealed.
+      const label = layer.labels.append('text').attr('class', 'label').attr('x', x).attr('y', y);
+      nodes.set(s.id, { ...nodes.get(s.id), dot, label, inset: isInset, x, y, found: false, by: null, item: null });
     }
 
     zoomBehavior = d3.zoom()
@@ -184,7 +176,7 @@
   function updateScale() {
     for (const [id, n] of nodes) {
       const scale = n.inset ? 1 : state.zoomK;
-      const r = (state.found.has(id) ? 5.6 : 4.2) / Math.pow(scale, 0.75);
+      const r = (n.found ? 5.6 : 4.2) / Math.pow(scale, 0.75);
       n.dot.attr('rx', r * 0.82).attr('ry', r * 1.1);
       n.r = r * 1.1;
       n.scale = scale;
@@ -227,8 +219,8 @@
     setTimeout(() => {
       declutterQueued = false;
       const dots = [...nodes].map(([id, n]) => [id, n.dot.node().getBoundingClientRect()]);
-      const newestFirst = [...state.found.keys()].reverse();
-      const rest = state.schools.map((s) => s.id).filter((id) => !state.found.has(id));
+      const newestFirst = [...state.unlocked].reverse();
+      const rest = state.schools.map((s) => s.id).filter((id) => !nodes.get(id).found);
       const placed = [];
       for (const id of [...newestFirst, ...rest]) {
         const n = nodes.get(id);
@@ -258,9 +250,9 @@
 
   function updateLabel(id) {
     const n = nodes.get(id);
-    const shown = state.found.has(id) || state.revealed;
+    const shown = n.found || state.revealed;
     const visible = shown && (n.inset || state.zoomK >= LABEL_ZOOM || id === state.latest);
-    n.label.classed('show', visible).classed('revealed', state.revealed && !state.found.has(id));
+    n.label.classed('show', visible).classed('revealed', state.revealed && !n.found);
   }
 
   function renderRegions() {
@@ -312,11 +304,11 @@
   // ---------- tooltip ----------
 
   function showTip(event, id) {
-    const found = state.found.has(id);
-    if (!found && !state.revealed) return;
-    const s = state.byId.get(id);
-    const who = found ? `${state.found.get(id)} 找到` : '沒有人找到';
-    $('tip').innerHTML = `${escapeHtml(s.name)}<small>${escapeHtml(s.county)}，${escapeHtml(who)}</small>`;
+    const n = nodes.get(id);
+    // Only a found or revealed school has a name to show.
+    if (!n.item) return;
+    const who = n.found ? `${n.by} 找到` : '沒有人找到';
+    $('tip').innerHTML = `${escapeHtml(n.item.name)}<small>${escapeHtml(n.item.county)}，${escapeHtml(who)}</small>`;
     $('tip').classList.add('show');
     moveTip(event);
   }
@@ -355,7 +347,7 @@
 
   function renderCounts() {
     const total = state.schools.length;
-    const found = state.found.size;
+    const found = state.unlocked.length;
     const pct = total ? Math.round((found / total) * 1000) / 10 : 0;
     const digits = String(found).padStart(3, '0').split('');
     $('digits').innerHTML = digits.map((d) => `<span>${d}</span>`).join('');
@@ -364,7 +356,7 @@
     $('pctCount').textContent = `${pct}%`;
     for (const { key } of CATEGORIES) {
       const all = state.schools.filter((s) => s.category === key);
-      const got = all.filter((s) => state.found.has(s.id)).length;
+      const got = all.filter(isFound).length;
       $(`num-${key}`).textContent = `${got} / ${all.length}`;
     }
 
@@ -372,7 +364,7 @@
     for (const s of state.schools) {
       const c = byCounty.get(s.county) || { found: 0, total: 0 };
       c.total += 1;
-      if (state.found.has(s.id)) c.found += 1;
+      if (isFound(s)) c.found += 1;
       byCounty.set(s.county, c);
     }
     $('counties').innerHTML = [...byCounty]
@@ -381,18 +373,31 @@
       .join('');
   }
 
+  const FEED_MARKS = { correct: (e) => `✓ +${e.gained}`, already: () => '重複', wrong: () => '沒有' };
+
+  // A correct line shows the school's short name; the others show what was typed.
+  function feedLine(e) {
+    const what = e.status === 'correct' ? e.item.short : e.text;
+    return `<li class="${e.status}"><span class="who">${escapeHtml(e.who)}</span>` +
+      `<span class="what">${escapeHtml(what)}</span><span class="mark">${FEED_MARKS[e.status](e)}</span></li>`;
+  }
+
+  // entries: newest first, as the room keeps them.
+  function renderFeed(entries) {
+    $('feed').innerHTML = entries.slice(0, FEED_SIZE).map(feedLine).join('');
+    $('feedEmpty').hidden = entries.length > 0;
+  }
+
   function addFeed(entry) {
-    state.feed.unshift(entry);
-    state.feed.length = Math.min(state.feed.length, FEED_SIZE);
-    const marks = { correct: (e) => `✓ +${e.gained}`, already: () => '重複', wrong: () => '沒有' };
-    $('feed').innerHTML = state.feed.map((e) =>
-      `<li class="${e.status}"><span class="who">${escapeHtml(e.who)}</span>` +
-      `<span class="what">${escapeHtml(e.what)}</span><span class="mark">${marks[e.status](e)}</span></li>`).join('');
+    const feed = $('feed');
+    feed.insertAdjacentHTML('afterbegin', feedLine(entry));
+    while (feed.children.length > FEED_SIZE) feed.lastElementChild.remove();
     $('feedEmpty').hidden = true;
   }
 
-  function renderRanking() {
-    const top = [...state.scores].sort((a, b) => b[1] - a[1]).slice(0, RANK_SIZE);
+  // The room lists players in first-score order; the ranking sorts them here.
+  function renderRanking(scores) {
+    const top = [...scores].sort((a, b) => b[1] - a[1]).slice(0, RANK_SIZE);
     const best = top.length ? top[0][1] : 1;
     $('ranking').innerHTML = top.map(([who, n], i) =>
       `<li><span class="pos">${i + 1}</span><span>${escapeHtml(who)}</span><span>${n} 所</span>` +
@@ -402,9 +407,9 @@
 
   let toastTimer = null;
 
-  function showToast(schools, who) {
+  function showToast(school, who) {
     const toast = $('toast');
-    $('toastName').textContent = schools.map((s) => s.name).join('、');
+    $('toastName').textContent = school.name;
     $('toastWho').textContent = `${who} 答對`;
     toast.classList.remove('show');
     void toast.offsetWidth; // restart the check-mark animation
@@ -419,112 +424,151 @@
     el.className = `feedback ${kind}`;
   }
 
-  // ---------- game ----------
+  // ---------- drawing the room's state ----------
 
-  function unlock(id, who) {
-    const previous = state.latest;
-    state.found.set(id, who);
-    state.latest = id;
-    const n = nodes.get(id);
+  // Ripple, toast and the latest-mark animation are left to apply().
+  function drawFound(item, by) {
+    const n = nodes.get(item.id);
+    Object.assign(n, { found: true, by, item });
+    state.unlocked.push(item.id);
     // Found dots go on top so dense areas like Taipei still show them.
     n.dot.raise().classed('found', true);
-    n.label.raise();
-    n.bubble.classList.add('found', 'latest');
-    n.bubble.title = state.byId.get(id).name;
-    if (previous) {
-      updateLabel(previous);
-      nodes.get(previous).bubble.classList.remove('latest');
-    }
-    ripple(id);
+    n.label.text(item.short).raise();
+    n.bubble.classList.add('found');
+    n.bubble.title = item.name;
   }
 
-  /** Whether text is an answer, without guessing it (asked by the Discord bot). */
-  function has(raw) {
-    return state.aliasMap.has(norm(String(raw).trim()));
-  }
-
-  /** Try one answer; returns the result the Discord bot expects. */
-  function guess(raw, by = '') {
-    const text = String(raw).trim();
-    const who = by || LOCAL_PLAYER;
-    const prefix = by ? `${by}：` : '';
-    const result = (status, gained, message) => ({
-      game: GAME, status, gained, message, found: state.found.size, total: state.schools.length,
-    });
-    if (!text) return result('wrong', 0, '');
-    if (state.over) return result('wrong', 0, '已經交卷了');
-    startTimer();
-
-    const ids = state.aliasMap.get(norm(text));
-    if (!ids) {
-      const message = `「${text}」不在名單上`;
-      setFeedback(prefix + message, 'no');
-      addFeed({ who, what: text, status: 'wrong' });
-      return result('wrong', 0, message);
-    }
-    const fresh = ids.filter((id) => !state.found.has(id));
-    if (!fresh.length) {
-      const names = ids.map((id) => state.byId.get(id).name).join('、');
-      const message = `已經劃記過：${names}`;
-      setFeedback(prefix + message, 'no');
-      addFeed({ who, what: text, status: 'already' });
-      return result('already', 0, message);
-    }
-
-    const schools = fresh.map((id) => state.byId.get(id));
-    fresh.forEach((id) => unlock(id, who));
-    state.scores.set(who, (state.scores.get(who) || 0) + fresh.length);
-    updateScale();
-    renderCounts();
-    renderRanking();
-    const message = `✓ ${schools.map((s) => s.name).join('、')}`;
-    setFeedback(prefix + message, 'ok');
-    addFeed({ who, what: schools.map((s) => s.short).join('、'), status: 'correct', gained: fresh.length });
-    showToast(schools, who);
-    const out = result('correct', fresh.length, message);
-    if (state.found.size === state.schools.length) finish();
-    return out;
-  }
-
-  function finish() {
-    if (state.over) return;
-    state.over = true;
-    stopTimer();
-    renderTimer();
-    $('guessInput').disabled = true;
-    $('guessButton').disabled = true;
-    $('submitBtn').disabled = true;
-    showReport();
-  }
-
-  function reveal() {
-    if (state.revealed) return;
+  function drawMissed(missed) {
     state.revealed = true;
-    const missed = [];
-    for (const s of state.schools) {
-      if (state.found.has(s.id)) continue;
-      const n = nodes.get(s.id);
+    for (const item of missed) {
+      const n = nodes.get(item.id);
+      n.item = item;
+      n.label.text(item.short);
       n.dot.classed('revealed', true);
       n.bubble.classList.add('revealed');
-      n.bubble.title = s.name;
-      missed.push(s);
+      n.bubble.title = item.name;
     }
     for (const id of nodes.keys()) updateLabel(id);
     declutterLabels();
     $('revealBtn').disabled = true;
     const order = CATEGORIES.map((c) => c.key);
-    missed.sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || b.lat - a.lat);
-    $('missed').innerHTML = missed.map((s) => `<span title="${escapeHtml(s.county)}">${escapeHtml(s.name)}</span>`).join('');
-    $('missedCount').textContent = `${missed.length} 所`;
-    $('missedSection').hidden = missed.length === 0;
+    const sorted = [...missed].sort((a, b) => order.indexOf(a.category) - order.indexOf(b.category) || b.lat - a.lat);
+    $('missed').innerHTML = sorted.map((s) => `<span title="${escapeHtml(s.county)}">${escapeHtml(s.name)}</span>`).join('');
+    $('missedCount').textContent = `${sorted.length} 所`;
+    $('missedSection').hidden = sorted.length === 0;
   }
+
+  function drawOver() {
+    state.over = true;
+    $('guessInput').disabled = true;
+    $('guessButton').disabled = true;
+    $('submitBtn').disabled = true;
+  }
+
+  function clearShown() {
+    for (const n of nodes.values()) {
+      Object.assign(n, { found: false, by: null, item: null });
+      n.dot.classed('found', false).classed('revealed', false);
+      n.label.text('');
+      n.bubble.classList.remove('found', 'latest', 'revealed');
+      n.bubble.removeAttribute('title');
+    }
+    Object.assign(state, { latest: null, unlocked: [], over: false, revealed: false });
+    for (const id of ['guessInput', 'guessButton', 'revealBtn', 'submitBtn']) $(id).disabled = false;
+    $('missed').innerHTML = '';
+    $('missedSection').hidden = true;
+    $('toast').classList.remove('show');
+    hideTip();
+    setFeedback('', '');
+    closeReport();
+  }
+
+  // Discord answers put the player's name before the feedback; the host's own do not.
+  const feedbackPrefix = (who) => (who === LOCAL_PLAYER ? '' : `${who}：`);
+
+  function onFound({ entry, message, scores }) {
+    const { item, who } = entry;
+    const previous = state.latest;
+    drawFound(item, who);
+    state.latest = item.id;
+    nodes.get(item.id).bubble.classList.add('latest');
+    if (previous) {
+      updateLabel(previous);
+      nodes.get(previous).bubble.classList.remove('latest');
+    }
+    ripple(item.id);
+    updateScale();
+    renderCounts();
+    renderRanking(scores);
+    setFeedback(feedbackPrefix(who) + message, 'ok');
+    addFeed(entry);
+    showToast(item, who);
+  }
+
+  function onMiss({ entry, message }) {
+    setFeedback(feedbackPrefix(entry.who) + message, 'no');
+    addFeed(entry);
+  }
+
+  /** Clear the screen and draw the snapshot, without ripples, toasts or animations. */
+  function load(snapshot, host) {
+    state.host = host;
+    clearShown();
+    for (const { item, by } of snapshot.found) drawFound(item, by);
+    state.latest = snapshot.latest;
+    if (snapshot.revealed) drawMissed(snapshot.missed);
+    if (snapshot.over) drawOver();
+    state.clockOffset = snapshot.now - Date.now();
+    setTimer(snapshot.timer);
+    renderRanking(snapshot.scores);
+    renderFeed(snapshot.feed);
+    updateScale();
+    renderCounts();
+    if (snapshot.over && !snapshot.revealed) showReport();
+    const input = $('guessInput');
+    if (state.active && !input.disabled) input.focus();
+  }
+
+  /** One event of this game from the room. Never sends a command: the room is still emitting it. */
+  function apply(event) {
+    switch (event.kind) {
+      case 'found':
+        onFound(event);
+        break;
+      case 'already':
+      case 'wrong':
+        onMiss(event);
+        break;
+      case 'timer':
+        setTimer(event.timer);
+        break;
+      case 'over':
+        drawOver();
+        setTimer(event.timer);
+        showReport();
+        break;
+      case 'reveal':
+        drawMissed(event.missed);
+        closeReport();
+        break;
+      case 'reset':
+        // A restarted game starts over from a fresh page and the room's blank snapshot.
+        location.reload();
+        break;
+      default:
+        // switch: the shell calls setActive. hint: this game has no hints.
+        break;
+    }
+  }
+
+  // ---------- report ----------
 
   function reportSummary() {
     const total = state.schools.length;
-    const found = state.found.size;
+    const found = state.unlocked.length;
     const pct = Math.round((found / total) * 1000) / 10;
     const level = Math.round((found / total) * 15);
-    return { total, found, pct, level, time: formatTime(state.stoppedAt) };
+    return { total, found, pct, level, time: formatTime(elapsed()) };
   }
 
   function showReport() {
@@ -534,7 +578,7 @@
     $('rpLevel').textContent = String(r.level);
     $('rpRows').innerHTML = CATEGORIES.map(({ key, label }) => {
       const all = state.schools.filter((s) => s.category === key);
-      const got = all.filter((s) => state.found.has(s.id)).length;
+      const got = all.filter(isFound).length;
       return `<tr><td>${label}</td><td class="n">${got}</td><td class="n">${all.length}</td></tr>`;
     }).join('') + `<tr><td>合計</td><td class="n">${r.found}</td><td class="n">${r.total}</td></tr>`;
     $('rpRank').textContent = RANKS.find(([min]) => r.pct >= min)[1];
@@ -560,17 +604,48 @@
     $('reportOverlay').classList.remove('show');
   }
 
+  // ---------- host commands ----------
+
+  function showCommandError(cmd, err) {
+    console.error(`[game] ${cmd.action} failed`, err);
+    // Not instanceof Error: inside the shell the error comes from the shell's window.
+    const reason = err && err.message ? err.message : String(err);
+    const text = `操作失敗（${reason}），請重新整理頁面再試一次。`;
+    setFeedback(text, 'no');
+    // The report covers the answer card, so its note shows the failure too.
+    if ($('reportOverlay').classList.contains('show')) $('copyNote').textContent = text;
+  }
+
+  /** Send a command to the room; resolves to its result, or to undefined once a failure is shown. */
+  async function send(cmd) {
+    try {
+      const result = await state.host.send(cmd);
+      // A guess must come back with its result: the input is cleared or shaken by it.
+      if (cmd.action === 'guess' && (!result || typeof result !== 'object')) throw new Error('no result for the guess');
+      return result;
+    } catch (err) {
+      showCommandError(cmd, err);
+      return undefined;
+    }
+  }
+
   function bindUi() {
     const input = $('guessInput');
-    input.addEventListener('input', startTimer);
+    // The clock starts at the host's first keystroke.
+    let startSent = false;
+    input.addEventListener('input', () => {
+      if (startSent || state.timer.started) return;
+      startSent = true;
+      send({ action: 'start' });
+    });
     input.addEventListener('animationend', () => input.classList.remove('shake'));
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') input.value = '';
     });
-    $('guessForm').addEventListener('submit', (event) => {
+    $('guessForm').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const res = guess(input.value);
-      if (res.status === 'correct') {
+      const res = await send({ action: 'guess', text: input.value });
+      if (res && res.status === 'correct') {
         input.value = '';
       } else if (input.value.trim()) {
         input.select();
@@ -586,21 +661,16 @@
       if (event.key === 'Escape') closeReport();
     });
     $('submitBtn').onclick = () => {
-      if (confirm('確定交卷？交卷後就不能再作答了。')) finish();
+      if (confirm('確定交卷？交卷後就不能再作答了。')) send({ action: 'finish' });
     };
+    // The room hands the paper in before it reveals; its reveal event closes the report.
     $('revealBtn').onclick = () => {
-      if (state.over || confirm('公布所有還沒找到的學校？成績會以目前的進度結算。')) {
-        finish();
-        reveal();
-        closeReport();
-      }
+      if (state.over || confirm('公布所有還沒找到的學校？成績會以目前的進度結算。')) send({ action: 'reveal' });
     };
-    $('rpReveal').onclick = () => {
-      reveal();
-      closeReport();
-    };
+    $('rpReveal').onclick = () => send({ action: 'reveal' });
     $('rpCopy').onclick = copyReport;
-    $('rpRestart').onclick = () => location.reload();
+    // The room's reset event reloads the page.
+    $('rpRestart').onclick = () => send({ action: 'restart' });
     $('reportOverlay').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closeReport();
     });
@@ -614,23 +684,17 @@
     el.className = `status ${kind || ''}`;
   }
 
-  /** The shell shows this game (true) or another one (false); the clock runs only while it is shown. */
+  /** The shell shows this game (true) or another one (false); the room pauses and runs the clock. */
   function setActive(active) {
     state.active = Boolean(active);
-    if (state.active) {
-      runTimer();
-      const input = $('guessInput');
-      // Disabled while loading and after the paper is handed in; focusing it then does nothing.
-      if (!input.disabled) input.focus();
-    } else {
-      pauseTimer();
-      renderTimer();
-    }
+    const input = $('guessInput');
+    // Disabled until the snapshot arrives and after the paper is handed in; focusing it then does nothing.
+    if (state.active && !input.disabled) input.focus();
   }
 
   let resolveReady;
   let rejectReady;
-  // Settles once the data is loaded and the map is drawn; the shell holds Discord guesses until then.
+  // Settles once public.json is loaded and the map is drawn; the snapshot comes after that.
   const ready = new Promise((resolve, reject) => {
     resolveReady = resolve;
     rejectReady = reject;
@@ -640,7 +704,7 @@
   ready.catch(() => {});
 
   // Set while the script runs, not after the data loads: the shell looks for it as soon as the frame loads.
-  window.gameApi = { key: GAME, ready, guess, has, setActive, setDiscordStatus: setStatus };
+  window.gameView = { key: GAME, ready, load, apply, setActive, setStatus };
 
   // ---------- start ----------
 
@@ -650,48 +714,49 @@
     return res.json();
   }
 
+  let shownFailure = null;
+
+  function showLoadError(err) {
+    // Opened on its own, a failed page load reaches here twice: from init() and from runStandalone().
+    if (err === shownFailure) return;
+    shownFailure = err;
+    console.error('[game] failed to load', err);
+    let status = $('mapStatus');
+    if (!status) {
+      // Removed once the map is drawn; the page's own answers can still fail after that.
+      status = document.createElement('div');
+      status.id = 'mapStatus';
+      status.className = 'map-status';
+      $('mapWrap').append(status);
+    }
+    status.classList.add('error');
+    status.textContent = `載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`;
+  }
+
   async function init() {
     bindUi();
     try {
-      const [schools, topo] = await Promise.all([loadJson('answers.json'), loadJson('counties-10t.json')]);
+      const [schools, topo] = await Promise.all([loadJson('public.json'), loadJson('counties-10t.json')]);
       state.schools = schools;
-      for (const s of schools) {
-        state.byId.set(s.id, s);
-        for (const alias of s.aliases) {
-          const ids = state.aliasMap.get(alias) || [];
-          ids.push(s.id);
-          state.aliasMap.set(alias, ids);
-        }
-      }
       renderBlocks();
       drawMap(topo);
       renderCounts();
       $('mapStatus').remove();
-      for (const id of ['guessInput', 'guessButton', 'revealBtn', 'submitBtn']) $(id).disabled = false;
-      if (state.active) $('guessInput').focus();
       resolveReady();
     } catch (err) {
-      console.error('[game] failed to load', err);
-      const status = $('mapStatus');
-      status.classList.add('error');
-      status.textContent = `載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`;
+      showLoadError(err);
       // Inside the shell the header status belongs to the shell's connection, not to this failure.
       if (!embedded) setStatus('未連線', 'off');
       rejectReady(err);
-      return;
-    }
-    // Only take Discord guesses once the answers are loaded. Inside the shell page its connection serves every game.
-    if (!embedded) startBridge();
-  }
-
-  function startBridge() {
-    try {
-      GameKit.connectBridge({ getGame: () => GAME, onGuess: guess, onCheck: has, onStatus: setStatus });
-    } catch (err) {
-      console.error('[game] cannot start the Discord connection', err);
-      setStatus('未連線（無法啟動連線）', 'off');
     }
   }
 
   init();
+  // Inside the shell page the shell's room and connection serve every game.
+  if (!embedded) {
+    runStandalone(window.gameView, { key: GAME }).catch((err) => {
+      showLoadError(err);
+      setStatus('未連線', 'off');
+    });
+  }
 })();

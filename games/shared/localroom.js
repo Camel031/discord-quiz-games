@@ -153,14 +153,15 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
 
     const gained = rules.points(index, id);
     const counted = rules.counted(index, id);
-    state.found.set(id, { by: who, at: now() });
+    const at = now();
+    state.found.set(id, { by: who, at });
     if (counted) state.foundCounted += 1;
     state.latest = id;
     state.scores.set(who, (state.scores.get(who) || 0) + gained);
     const message = rules.describe(index, { status: 'correct', id, gained, text: raw });
     const entry = addFeed(state, { status: 'correct', who, text: raw, gained, item: rules.reveal(index, id), hint: null });
     const out = result('correct', gained, message);
-    emit(key, 'found', { entry, message, found: state.foundCounted, total: game.total, scores: [...state.scores] });
+    emit(key, 'found', { entry, message, found: state.foundCounted, total: game.total, scores: [...state.scores], at });
     if (counted && state.foundCounted === game.total) finish(game);
     return out;
   }

@@ -81,7 +81,7 @@ test('correct guess unlocks, scores and reports counted totals', () => {
   assert.deepEqual(snap.scores, [['小明', 1]]);
   assert.deepEqual(snap.feed, [entry]);
   assert.deepEqual(strip(events.find((event) => event.kind === 'found')), {
-    kind: 'found', game: 'one', entry, message: '答對：A，得 1 分', found: 1, total: 1, scores: [['小明', 1]],
+    kind: 'found', game: 'one', entry, message: '答對：A，得 1 分', found: 1, total: 1, scores: [['小明', 1]], at: 2000,
   });
 });
 
@@ -334,7 +334,7 @@ function rebuild(events, game) {
   const state = { found: [], latest: null, scores: [], feed: [], timer: BLANK_TIMER, over: false, revealed: false, missed: [], hints: {} };
   for (const event of events.filter((e) => e.game === game)) {
     if (event.kind === 'found') {
-      state.found.push({ item: event.entry.item, by: event.entry.who });
+      state.found.push({ item: event.entry.item, by: event.entry.who, at: event.at });
       state.latest = event.entry.item.id;
       state.scores = event.scores;
     }
@@ -364,9 +364,7 @@ test('snapshot rebuilds the state the events described', () => {
   const snap = room.snapshot('one');
   assert.deepEqual(Object.keys(snap).sort(),
     ['feed', 'found', 'hints', 'info', 'key', 'latest', 'missed', 'now', 'over', 'revealed', 'scores', 'timer', 'total']);
-  const { found, ...rest } = rebuild(events, 'one');
-  assert.deepEqual(snap.found, found.map((f) => ({ ...f, at: 1000 })));
-  for (const [key, value] of Object.entries(rest)) assert.deepEqual(snap[key], value, key);
+  for (const [key, value] of Object.entries(rebuild(events, 'one'))) assert.deepEqual(snap[key], value, key);
   assert.equal(snap.feed.length, FEED_SIZE);
   assert.deepEqual(snap.feed[0].hint, HINT);
   assert.equal(snap.key, 'one');

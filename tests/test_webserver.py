@@ -73,6 +73,19 @@ def test_serves_webp_images_as_images(tmp_path: Path) -> None:
     assert asyncio.run(scenario()) == "image/webp"
 
 
+@pytest.mark.parametrize("path", ["/universities/rules.js", "/shared/localroom.js"])
+def test_serves_es_modules_as_javascript(path: str) -> None:
+    async def scenario() -> tuple[int, str]:
+        async with TestClient(TestServer(make_app())) as client:
+            res = await client.get(path)
+            return res.status, res.content_type
+
+    status, content_type = asyncio.run(scenario())
+    assert status == 200
+    # Browsers do not run an ES module served with any other type.
+    assert content_type in ("text/javascript", "application/javascript")
+
+
 def test_serves_shared_and_registry() -> None:
     async def scenario() -> tuple[int, int, list[dict[str, object]]]:
         async with TestClient(TestServer(make_app())) as client:
