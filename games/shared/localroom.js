@@ -95,6 +95,8 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
   function openHint(game, id) {
     const { rules, index, state } = game;
     if (typeof rules.hints !== 'function' || !game.idSet.has(id)) return;
+    // A Bonus item has no pin before it is found, so the page never asks for its hints.
+    if (!rules.counted(index, id)) return;
     if (state.found.has(id) || state.revealed || state.over) return;
     const all = rules.hints(index, id);
     const level = Math.min(all.length, (state.hintLevel.get(id) || 0) + 1);

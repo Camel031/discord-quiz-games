@@ -5,6 +5,7 @@ import { createLocalRoom, LOCAL_PLAYER, FEED_SIZE } from '../../games/shared/loc
 import universities from '../../games/universities/rules.js';
 
 // Two items: `a` is worth 1 point and has two hints; `b` is a Bonus worth 2 points that is not counted.
+// Like every festivals Bonus item, `b` has a hint, which the room must never open.
 const ANSWERS = [
   { id: 'a', name: 'A', answer: '甲', points: 1, bonus: false, hints: ['第一段', '第二段'] },
   { id: 'b', name: 'B', answer: '乙', points: 2, bonus: true, hints: ['乙的提示'] },
@@ -262,26 +263,28 @@ test('host guess is credited to LOCAL_PLAYER', () => {
 test('hint levels stop at the number of hints and skip found items', () => {
   const { room, events } = setup();
   room.add({ key: 'plain', rules: plainRules, answers: ANSWERS });
+  // A second counted item keeps this game open after `a` is found.
+  const c = { id: 'c', name: 'C', answer: '戊', points: 1, bonus: false, hints: ['戊的提示'] };
+  room.add({ key: 'wide', rules: fakeRules, answers: [...ANSWERS, c] });
   assert.equal(room.command({ action: 'hint', item: 'a' }), undefined);
   room.command({ action: 'hint', item: 'a' });
   room.command({ action: 'hint', item: 'a' });
-  room.command({ action: 'hint', item: 'b' });
   assert.deepEqual(events.map(strip), [
     { kind: 'hint', game: 'one', id: 'a', hints: ['第一段'] },
     { kind: 'hint', game: 'one', id: 'a', hints: ['第一段', '第二段'] },
     { kind: 'hint', game: 'one', id: 'a', hints: ['第一段', '第二段'] },
-    { kind: 'hint', game: 'one', id: 'b', hints: ['乙的提示'] },
   ]);
   const snap = room.snapshot('one');
-  assert.deepEqual(snap.hints, { a: ['第一段', '第二段'], b: ['乙的提示'] });
+  assert.deepEqual(snap.hints, { a: ['第一段', '第二段'] });
   // Hints are free and do not start the clock.
   assert.deepEqual(snap.timer, BLANK_TIMER);
 
-  room.guess('乙', '小明');
+  room.command({ action: 'guess', game: 'wide', text: '甲' });
   room.command({ action: 'finish', game: 'two' });
+  assert.equal(room.snapshot('wide').over, false);
   events.length = 0;
   for (const cmd of [
-    { action: 'hint', item: 'b' }, // found
+    { action: 'hint', game: 'wide', item: 'a' }, // found
     { action: 'hint', item: 'nope' }, // no such item
     { action: 'hint', game: 'two', item: 'a' }, // handed in
     { action: 'hint', game: 'plain', item: 'a' }, // the rules have no hints
@@ -290,6 +293,16 @@ test('hint levels stop at the number of hints and skip found items', () => {
     assert.equal(room.command(cmd), undefined);
   }
   assert.deepEqual(events, []);
+  // The same game still gives hints for an item nobody found.
+  room.command({ action: 'hint', game: 'wide', item: 'c' });
+  assert.deepEqual(events.map(strip), [{ kind: 'hint', game: 'wide', id: 'c', hints: ['戊的提示'] }]);
+});
+
+test('a hint for an unfound Bonus item returns undefined without events', () => {
+  const { room, events } = setup();
+  assert.equal(room.command({ action: 'hint', item: 'b' }), undefined);
+  assert.deepEqual(events, []);
+  assert.deepEqual(room.snapshot('one').hints, {});
 });
 
 test('reveal finishes first and lists every missed item', () => {
