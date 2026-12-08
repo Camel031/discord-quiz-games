@@ -663,7 +663,7 @@ def test_cli_does_not_report_a_bug_in_the_build_as_an_input_problem(
 def test_script_runs_directly_from_another_directory(tmp_path: Path) -> None:
     out = tmp_path / "answers.json"
     done = subprocess.run(
-        [sys.executable, str(SCRIPT), "--out", str(out)],
+        [sys.executable, str(SCRIPT), "--out", str(out), "--public-out", str(tmp_path / "public.json")],
         cwd=tmp_path,
         capture_output=True,
         text=True,
@@ -673,6 +673,8 @@ def test_script_runs_directly_from_another_directory(tmp_path: Path) -> None:
     )
     assert (done.returncode, done.stderr) == (0, "")
     assert json.loads(out.read_text(encoding="utf-8")) == festivals_on_disk()
+    public = json.loads((tmp_path / "public.json").read_text(encoding="utf-8"))
+    assert public == public_items("festivals", festivals_on_disk())
 
 
 # --- wristband images --------------------------------------------------------------------
