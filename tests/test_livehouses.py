@@ -17,6 +17,7 @@ from tools.build_livehouses import (
     main,
     make_hints,
 )
+from tools.public_data import public_items
 from tools.validate_review_lists import LIVEHOUSE_COLUMNS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -680,6 +681,8 @@ def test_cli_writes_the_file_and_prints_the_ambiguity_report(
     data = json.loads(written)
     assert list(data) == ["venues", "brands"]
     assert data == build(**inputs)
+    public = json.loads((out.parent / "public.json").read_text(encoding="utf-8"))
+    assert public == public_items("livehouses", data)
 
 
 def test_cli_prints_every_problem_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -737,6 +740,8 @@ def test_script_runs_directly_from_another_directory(tmp_path: Path) -> None:
     )
     assert (done.returncode, done.stderr) == (0, "")
     assert json.loads(out.read_text(encoding="utf-8")) == build(**inputs)
+    public = json.loads((out.parent / "public.json").read_text(encoding="utf-8"))
+    assert public == public_items("livehouses", build(**inputs))
 
 
 def test_checked_in_file_matches_a_fresh_build() -> None:

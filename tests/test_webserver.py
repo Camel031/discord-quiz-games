@@ -2,6 +2,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from webserver import make_app
@@ -45,6 +46,17 @@ def test_serves_livehouse_game_and_data() -> None:
             return index.status, script.status, data.status
 
     assert asyncio.run(scenario()) == (200, 200, 200)
+
+
+@pytest.mark.parametrize("key", ["universities", "livehouses", "festivals"])
+def test_serves_answers_and_public_data(key: str) -> None:
+    async def scenario() -> tuple[int, int]:
+        async with TestClient(TestServer(make_app())) as client:
+            answers = await client.get(f"/{key}/answers.json")
+            public = await client.get(f"/{key}/public.json")
+            return answers.status, public.status
+
+    assert asyncio.run(scenario()) == (200, 200)
 
 
 def test_serves_webp_images_as_images(tmp_path: Path) -> None:

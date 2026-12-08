@@ -20,6 +20,7 @@ from tools.build_festivals import (
     main,
     make_hints,
 )
+from tools.public_data import public_items
 from tools.validate_review_lists import FESTIVAL_COLUMNS
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -616,6 +617,8 @@ def test_cli_writes_the_file_and_prints_the_ambiguity_report(
     written = out.read_text(encoding="utf-8")
     assert written.endswith("\n") and "甲音樂祭" in written  # ensure_ascii=False
     assert json.loads(written) == build(**inputs)
+    public = json.loads((out.parent / "public.json").read_text(encoding="utf-8"))
+    assert public == public_items("festivals", build(**inputs))
 
 
 def test_cli_prints_every_problem_and_writes_nothing(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
