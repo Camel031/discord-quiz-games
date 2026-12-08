@@ -1,10 +1,15 @@
+import { FEED_SIZE, LOCAL_PLAYER } from '../shared/localroom.js';
+import { runStandalone } from '../shared/standalone.js';
+
+// The page only shows the game. A local room (the shell's, or this page's own when it is opened
+// outside the shell) matches the answers and keeps the state; the page draws its snapshot and
+// events and sends it the host's commands.
 (() => {
   'use strict';
 
   // Key the Discord bot uses to keep this game's scores apart from the others.
   const GAME = 'livehouses';
-  const POINTS = 1;
-  // What each of the three hints in answers.json says, in the order they are shown.
+  // What each of the three hints says, in the order they are shown. Every venue has three.
   const HINT_LABELS = ['類型與地區', '第一個字與字數', '地址'];
   // Map shape of each category (unit size, scaled by the dot radius) and how far it reaches from its centre.
   const CATEGORIES = [
@@ -30,13 +35,8 @@
   const VIEW = { width: 800, height: 900 };
   const MAX_ZOOM = 24;
   const LABEL_ZOOM = 2.2;
-  // Longer names get a shorter map label; the ticket and the tooltip show the full name.
-  const LABEL_MAX = 12;
-  const LABEL_LATIN_MAX = 16;
-  const FEED_SIZE = 6;
   const RANK_SIZE = 5;
   const TOAST_MS = 2600;
-  const LOCAL_PLAYER = '本機';
   // Dot radii in map units at zoom 1. A dot's size shrinks with zoom^0.9, so on screen it stays about 5 to 6 px.
   const PENDING_R = 4.6;
   const FOUND_R = 5.8;
@@ -58,7 +58,7 @@
     [0, '先去買一張票吧'],
   ];
 
-  // Inside the shell page this game sits in an iframe and the shell owns the Discord connection.
+  // Inside the shell page this game sits in an iframe and the shell owns the room and the Discord connection.
   const embedded = window.parent !== window;
 
   const $ = (id) => document.getElementById(id);
@@ -67,89 +67,39 @@
   const reducedMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+  // What the page shows: load() rebuilds it from a snapshot and apply() changes it per event.
+  // Each venue's own marks (found, by, item, hints seen) are kept on its entry in `nodes`.
   const state = {
-    rows: [],
-    byId: new Map(),
-    labels: new Map(), // id -> short name for the map and the feed, different for every venue
-    answerMap: new Map(), // normalized answer -> id
-    brands: new Map(), // normalized brand -> example text such as "LegacyMAX"
-    found: new Map(), // id -> player who found it, in the order found
-    scores: new Map(), // player -> points this round
-    feed: [],
+    rows: [], // public.json: id, category, city and coordinates, no names
     latest: null,
+    unlocked: [], // found ids, oldest first
     over: false,
     revealed: false,
-    active: true, // false while another game's tab is on screen
-    started: false, // the first answer attempt has happened
-    bankedMs: 0, // time counted before the clock last paused
-    runStart: null, // Date.now() when the clock last started running; null while paused or not started
-    stoppedAt: 0,
+    timer: { started: false, bankedMs: 0, runStart: null, stoppedMs: null }, // the room's clock
+    clockOffset: 0, // the room's time minus Date.now()
     timerId: null,
+    active: true, // false while another game's tab is on screen
+    host: null, // sends commands to the room; set by load()
     zoomK: 1,
-    hintLevel: new Map(), // id -> number of hints shown so far
-    hintId: null, // venue whose hint card is open
+    hintId: null, // venue whose hint card is open; closing the card changes only the screen
   };
-  const nodes = new Map(); // id -> { dot, label, inset, ax, ay, x, y, r, reach, scale, fontSize, cluster }
-
-  const TRAILING_SYMBOLS = /[\s&+\-,.:;/|·、，]+$/u;
-
-  /** A map label short enough to read; preferHan lets a long mixed name keep only its Chinese part. */
-  function labelText(name, preferHan = true) {
-    if (name.length <= LABEL_MAX) return name;
-    const words = name.split(/\s+/);
-    if (words.length > 1) {
-      // "必應創造展演空間 B'IN LIVE SPACE": the Chinese part alone is the label, if it says enough.
-      const han = words.filter((part) => /\p{Script=Han}/u.test(part)).join('');
-      if (preferHan && han.length >= 2 && han.length <= LABEL_MAX) return han;
-      let out = '';
-      for (const word of words) {
-        const next = out ? `${out} ${word}` : word;
-        if (next.length > LABEL_LATIN_MAX) break;
-        out = next;
-      }
-      if (out === name) return name;
-      out = out.replace(TRAILING_SYMBOLS, '');
-      if (out) return `${out}…`;
-    }
-    return `${name.slice(0, LABEL_MAX).replace(TRAILING_SYMBOLS, '')}…`;
-  }
+  // id -> { row, dot, label, ticket, inset, ax, ay, x, y, r, reach, scale, fontSize, cluster, found, by, item,
+  // hintsSeen }. row is the venue's public.json entry; item is its record from the room (name, district,
+  // label...), known only once the venue is found or the answers are revealed.
+  const nodes = new Map();
 
   // A dot that still offers hints.
-  const isPending = (id) => !state.found.has(id) && !state.revealed && !state.over;
+  const isPending = (id) => !nodes.get(id).found && !state.revealed && !state.over;
   const serialOf = (n) => String(n).padStart(3, '0');
 
   // ---------- timer ----------
 
-  // The clock counts only while the game is on screen: it starts at the first answer attempt,
-  // pauses when the shell switches to another game, and never runs again after the paper is handed in.
-  function runTimer() {
-    if (!state.started || state.over || !state.active || state.runStart !== null) return;
-    state.runStart = Date.now();
-    state.timerId = setInterval(renderTimer, 1000);
-    renderTimer();
-  }
-
-  function pauseTimer() {
-    if (state.runStart === null) return;
-    state.bankedMs += Date.now() - state.runStart;
-    state.runStart = null;
-    clearInterval(state.timerId);
-    state.timerId = null;
-  }
-
-  function startTimer() {
-    state.started = true;
-    runTimer();
-  }
-
+  // The room runs the clock; the page shows it and counts the seconds while it runs.
   function elapsed() {
-    const running = state.runStart === null ? 0 : Date.now() - state.runStart;
-    return Math.floor((state.bankedMs + running) / 1000);
-  }
-
-  function stopTimer() {
-    pauseTimer();
-    state.stoppedAt = elapsed();
+    const { bankedMs, runStart, stoppedMs } = state.timer;
+    if (stoppedMs !== null) return Math.floor(stoppedMs / 1000);
+    const running = runStart === null ? 0 : Math.max(0, Date.now() + state.clockOffset - runStart);
+    return Math.floor((bankedMs + running) / 1000);
   }
 
   function formatTime(sec) {
@@ -160,7 +110,18 @@
   }
 
   function renderTimer() {
-    $('timer').textContent = formatTime(state.over ? state.stoppedAt : elapsed());
+    $('timer').textContent = formatTime(elapsed());
+  }
+
+  function setTimer(timer) {
+    state.timer = timer;
+    const running = timer.runStart !== null && timer.stoppedMs === null;
+    if (running && state.timerId === null) state.timerId = setInterval(renderTimer, 1000);
+    if (!running && state.timerId !== null) {
+      clearInterval(state.timerId);
+      state.timerId = null;
+    }
+    renderTimer();
   }
 
   // ---------- map ----------
@@ -215,10 +176,14 @@
         .on('keydown', (event) => {
           if (event.key !== 'Enter' && event.key !== ' ') return;
           event.preventDefault();
-          showHint(f.id);
+          requestHint(f.id);
         });
-      const label = layer.labels.append('text').attr('class', 'label').text(state.labels.get(f.id));
-      nodes.set(f.id, { dot, label, inset: isInset, ax: x, ay: y, x, y });
+      // The label gets its text only when the venue is found or revealed.
+      const label = layer.labels.append('text').attr('class', 'label');
+      nodes.set(f.id, {
+        row: f, dot, label, ticket: null, inset: isInset, ax: x, ay: y, x, y,
+        found: false, by: null, item: null, hintsSeen: 0,
+      });
       syncPin(f.id);
     }
     assignClusters();
@@ -304,11 +269,11 @@
   }
 
   function updateScale() {
-    for (const [id, n] of nodes) {
+    for (const n of nodes.values()) {
       const scale = n.inset ? 1 : state.zoomK;
       n.scale = scale;
-      n.r = (state.found.has(id) ? FOUND_R : PENDING_R) / Math.pow(scale, SIZE_EXPONENT);
-      n.reach = n.r * CATEGORY.get(state.byId.get(id).category).reach;
+      n.r = (n.found ? FOUND_R : PENDING_R) / Math.pow(scale, SIZE_EXPONENT);
+      n.reach = n.r * CATEGORY.get(n.row.category).reach;
       n.fontSize = 12 / Math.pow(scale, 0.85);
       n.x = n.ax;
       n.y = n.ay;
@@ -360,8 +325,8 @@
     setTimeout(() => {
       declutterQueued = false;
       const dots = [...nodes].map(([id, n]) => [id, n.dot.node().getBoundingClientRect()]);
-      const newestFirst = [...state.found.keys()].reverse();
-      const rest = [...nodes.keys()].filter((id) => !state.found.has(id));
+      const newestFirst = [...state.unlocked].reverse();
+      const rest = [...nodes.keys()].filter((id) => !nodes.get(id).found);
       const insetAway = insetLayer.classed('away');
       const placed = [];
       for (const id of [...newestFirst, ...rest]) {
@@ -392,24 +357,22 @@
 
   function updateLabel(id) {
     const n = nodes.get(id);
-    const shown = state.found.has(id) || state.revealed;
+    const shown = n.found || state.revealed;
     const visible = shown && (n.inset || state.zoomK >= LABEL_ZOOM || id === state.latest);
-    n.label.classed('show', visible).classed('revealed', state.revealed && !state.found.has(id));
+    n.label.classed('show', visible).classed('revealed', state.revealed && !n.found);
   }
 
-  /** Bring a dot's classes and keyboard access in line with the game state. */
+  /** Bring a dot's classes and keyboard access in line with what the page shows. */
   function syncPin(id) {
     const n = nodes.get(id);
-    const f = state.byId.get(id);
-    const found = state.found.has(id);
     const pending = isPending(id);
     n.dot
-      .classed('found', found)
-      .classed('revealed', state.revealed && !found)
+      .classed('found', n.found)
+      .classed('revealed', state.revealed && !n.found)
       .classed('pending', pending)
       .attr('tabindex', pending ? (n.inset && insetLayer.classed('away') ? -1 : 0) : null)
       .attr('role', pending ? 'button' : null)
-      .attr('aria-label', pending ? `${f.city}的待答場地，按 Enter 看提示` : null);
+      .attr('aria-label', pending ? `${n.row.city}的待答場地，按 Enter 看提示` : null);
   }
 
   function renderRegions() {
@@ -461,10 +424,11 @@
   // ---------- tooltip ----------
 
   function showTip(event, id) {
-    const found = state.found.has(id);
-    if (!found && !state.revealed) return;
-    const f = state.byId.get(id);
-    const who = found ? `${state.found.get(id)} 找到` : '沒有人找到';
+    const n = nodes.get(id);
+    // Only a found or revealed venue has a name to show.
+    if (!n.item) return;
+    const f = n.item;
+    const who = n.found ? `${n.by} 找到` : '沒有人找到';
     const parts = [f.category_label, `${f.city}${f.district}`, who];
     $('tip').innerHTML = `${escapeHtml(f.name)}<small>${escapeHtml(parts.join('，'))}</small>`;
     $('tip').classList.add('show');
@@ -507,30 +471,39 @@
       closeHint();
       return;
     }
-    showHint(id);
+    requestHint(id);
     // The click moved focus off the answer box (to the dot or the map); give it back so the host can go on
     // typing. Not after a tap, which would raise the on-screen keyboard over the map. preventScroll keeps the
     // single-column layout, where the box sits above the map, from jumping away from the dot. The keyboard
-    // path (showHint from keydown) does not come through here, so a focused dot keeps its focus.
+    // path (requestHint from keydown) does not come through here, so a focused dot keeps its focus.
     const input = $('guessInput');
     if (event.pointerType !== 'touch' && !input.disabled) input.focus({ preventScroll: true });
   }
 
-  /** Each click on a dot shows one more of its hints, up to all three. Hints are free. */
-  function showHint(id) {
+  /** Each click on a dot asks the room for one more of its hints, up to all three. Hints are free. */
+  function requestHint(id) {
     if (!isPending(id) || (nodes.get(id).inset && insetLayer.classed('away'))) return;
-    const f = state.byId.get(id);
-    const before = state.hintLevel.get(id) || 0;
-    const level = Math.min(f.hints.length, before + 1);
-    state.hintLevel.set(id, level);
+    send({ action: 'hint', item: id });
+  }
+
+  /** The room's hint event: open the venue's card with the hints opened so far. */
+  function showHint(id, hints) {
+    const n = nodes.get(id);
+    const before = n.hintsSeen;
+    const level = hints.length;
+    n.hintsSeen = level;
+    n.dot.classed('hinted', true);
+    // A found, revealed or handed-in venue gives no hints, so its card never opens.
+    if (!isPending(id)) return;
     if (state.hintId && state.hintId !== id) nodes.get(state.hintId).dot.classed('selected', false);
     state.hintId = id;
-    nodes.get(id).dot.classed('selected', true).classed('hinted', true);
-    $('hintCard').className = `hint-card cat-${f.category}`;
+    n.dot.classed('selected', true);
+    $('hintCard').className = `hint-card cat-${n.row.category}`;
 
+    const total = HINT_LABELS.length;
     const list = $('hintList');
     list.textContent = '';
-    f.hints.slice(0, level).forEach((text, i) => {
+    hints.forEach((text, i) => {
       const li = document.createElement('li');
       if (i === level - 1 && level > before) li.className = 'fresh';
       const key = document.createElement('span');
@@ -542,9 +515,9 @@
       li.append(key, value);
       list.append(li);
     });
-    $('hintStep').textContent = `${level} / ${f.hints.length}`;
+    $('hintStep').textContent = `${level} / ${total}`;
     $('hintFoot').textContent =
-      `${level < f.hints.length ? '再點一次這個點，會多一段提示。' : '提示已經全部打開了。'}提示不扣分。`;
+      `${level < total ? '再點一次這個點，會多一段提示。' : '提示已經全部打開了。'}提示不扣分。`;
     $('hintCard').hidden = false;
     placeHintCard();
   }
@@ -613,7 +586,7 @@
 
   function renderCounts() {
     const total = state.rows.length;
-    const found = state.found.size;
+    const found = state.unlocked.length;
     const pct = total ? Math.round((found / total) * 1000) / 10 : 0;
     $('foundCount').textContent = String(found);
     $('totalCount').textContent = String(total);
@@ -623,7 +596,7 @@
     const summary = $('rackSummary');
     summary.textContent = '';
     for (const c of CATEGORIES) {
-      const got = [...state.found.keys()].filter((id) => state.byId.get(id).category === c.key).length;
+      const got = state.unlocked.filter((id) => nodes.get(id).row.category === c.key).length;
       const li = el('li', `cat-${c.key}`);
       li.append(categoryKey(c), c.label, el('b', '', String(got)));
       summary.append(li);
@@ -649,31 +622,36 @@
     return li;
   }
 
-  /** Add the new venue's ticket on top of the folder. */
-  function addTicket(f, who, serial) {
-    const list = $('tickets');
-    const previous = list.querySelector('.ticket.latest');
-    if (previous) previous.classList.remove('latest');
-    list.prepend(buildTicket(f, who, serial, 'latest'));
-    $('rackEmpty').hidden = true;
+  const FEED_MARKS = {
+    correct: (e) => `+${e.gained}`,
+    already: () => '重複',
+    // A chain's name alone: the room's hint asks for the branch.
+    wrong: (e) => (e.hint ? '要分店名' : '沒有'),
+  };
+
+  // A correct line shows the venue's map label; the others show what was typed.
+  function feedLine(e) {
+    const what = e.status === 'correct' ? e.item.label : e.text;
+    return `<li class="${e.status}"><span class="who">${escapeHtml(e.who)}</span>` +
+      `<span class="what">${escapeHtml(what)}</span><span class="mark">${escapeHtml(FEED_MARKS[e.status](e))}</span></li>`;
+  }
+
+  // entries: newest first, as the room keeps them.
+  function renderFeed(entries) {
+    $('feed').innerHTML = entries.slice(0, FEED_SIZE).map(feedLine).join('');
+    $('feedEmpty').hidden = entries.length > 0;
   }
 
   function addFeed(entry) {
-    state.feed.unshift(entry);
-    state.feed.length = Math.min(state.feed.length, FEED_SIZE);
-    const marks = {
-      correct: (e) => `+${e.gained}`,
-      already: () => '重複',
-      wrong: (e) => e.mark || '沒有',
-    };
-    $('feed').innerHTML = state.feed.map((e) =>
-      `<li class="${e.status}"><span class="who">${escapeHtml(e.who)}</span>` +
-      `<span class="what">${escapeHtml(e.what)}</span><span class="mark">${escapeHtml(marks[e.status](e))}</span></li>`).join('');
+    const feed = $('feed');
+    feed.insertAdjacentHTML('afterbegin', feedLine(entry));
+    while (feed.children.length > FEED_SIZE) feed.lastElementChild.remove();
     $('feedEmpty').hidden = true;
   }
 
-  function renderRanking() {
-    const top = [...state.scores].sort((a, b) => b[1] - a[1]).slice(0, RANK_SIZE);
+  // The room lists players in first-score order; the ranking sorts them here.
+  function renderRanking(scores) {
+    const top = [...scores].sort((a, b) => b[1] - a[1]).slice(0, RANK_SIZE);
     const best = top.length ? top[0][1] : 1;
     $('ranking').innerHTML = top.map(([who, n], i) =>
       `<li><span class="pos">${i + 1}</span><span class="who">${escapeHtml(who)}</span><span class="pts">${n} 分</span>` +
@@ -683,12 +661,12 @@
 
   let toastTimer = null;
 
-  function showToast(f, who, serial) {
+  function showToast(f, who, gained, serial) {
     const toast = $('toast');
     const ticket = buildTicket(f, who, serial, '', 'div');
     ticket.removeAttribute('title');
     $('toastSlot').replaceChildren(ticket);
-    $('toastWho').textContent = `${who} 答對，+${POINTS}`;
+    $('toastWho').textContent = `${who} 答對，+${gained}`;
     toast.classList.remove('show');
     void toast.offsetWidth; // restart the drop-in
     toast.classList.add('show');
@@ -702,114 +680,171 @@
     node.className = `feedback ${kind}`;
   }
 
-  // ---------- game ----------
+  // ---------- drawing the room's state ----------
 
-  function unlock(id, who) {
-    const previous = state.latest;
-    const f = state.byId.get(id);
-    state.found.set(id, who);
-    state.latest = id;
+  // Ripple, toast and the new ticket's print animation are left to apply().
+  function drawFound(item, by) {
+    const n = nodes.get(item.id);
+    Object.assign(n, { found: true, by, item });
+    state.unlocked.push(item.id);
     // Answered: this dot gives no more hints.
-    if (state.hintId === id) closeHint();
-    syncPin(id);
-    const n = nodes.get(id);
+    if (state.hintId === item.id) closeHint();
+    syncPin(item.id);
     // Found dots go on top so dense areas like Taipei still show them.
     n.dot.raise();
-    n.label.raise();
-    addTicket(f, who, state.found.size);
-    if (previous) updateLabel(previous);
+    n.label.text(item.label).raise();
+    n.ticket = buildTicket(item, by, state.unlocked.length);
+    $('tickets').prepend(n.ticket);
+    $('rackEmpty').hidden = true;
   }
 
-  /** Whether text is an answer, without guessing it (asked by the Discord bot). */
-  function has(raw) {
-    return state.answerMap.has(norm(String(raw).trim()));
-  }
-
-  /** Try one answer; returns the result the Discord bot expects. */
-  function guess(raw, by = '') {
-    const text = String(raw).trim();
-    const who = by || LOCAL_PLAYER;
-    const prefix = by ? `${by}：` : '';
-    const result = (status, gained, message) => ({
-      game: GAME, status, gained, message, found: state.found.size, total: state.rows.length,
-    });
-    if (!text) return result('wrong', 0, '');
-    if (state.over) return result('wrong', 0, '已經交卷了');
-    startTimer();
-
-    const key = norm(text);
-    const id = state.answerMap.get(key);
-    if (!id) {
-      // A chain's name alone is not an answer: say which branch to type instead.
-      if (state.brands.has(key)) {
-        const message = `請打分店名，例如 ${state.brands.get(key)}`;
-        setFeedback(prefix + message, 'no');
-        addFeed({ who, what: text, status: 'wrong', mark: '要分店名' });
-        return result('wrong', 0, message);
-      }
-      const message = `「${text}」不在名單上`;
-      setFeedback(prefix + message, 'no');
-      addFeed({ who, what: text, status: 'wrong' });
-      return result('wrong', 0, message);
+  /** Show every venue nobody found. */
+  function drawMissed(missed) {
+    state.revealed = true;
+    closeHint();
+    for (const item of missed) {
+      const n = nodes.get(item.id);
+      n.item = item;
+      n.label.text(item.label);
     }
-    const f = state.byId.get(id);
-    if (state.found.has(id)) {
-      const message = `已經收過這張票根：${f.name}`;
-      setFeedback(prefix + message, 'no');
-      addFeed({ who, what: text, status: 'already' });
-      return result('already', 0, message);
-    }
-
-    unlock(id, who);
-    state.scores.set(who, (state.scores.get(who) || 0) + POINTS);
+    for (const id of nodes.keys()) syncPin(id);
     updateScale();
-    ripple(id);
-    placeHintCard();
-    renderCounts();
-    renderRanking();
-    const message = `答對：${f.name}，得 ${POINTS} 分`;
-    setFeedback(prefix + message, 'ok');
-    addFeed({ who, what: state.labels.get(f.id), status: 'correct', gained: POINTS });
-    showToast(f, who, state.found.size);
-    const out = result('correct', POINTS, message);
-    if (state.found.size === state.rows.length) finish();
-    return out;
+    $('revealBtn').disabled = true;
+    const sorted = [...missed].sort((a, b) => b.lat - a.lat);
+    $('missed').innerHTML = sorted.map((f) =>
+      `<span class="cat-${f.category}" title="${escapeHtml(`${f.city}${f.district}`)}">${escapeHtml(f.name)}</span>`).join('');
+    $('missedCount').textContent = `${sorted.length} 間`;
+    $('missedSection').hidden = sorted.length === 0;
   }
 
-  function finish() {
-    if (state.over) return;
+  function drawOver() {
     state.over = true;
-    stopTimer();
-    renderTimer();
     closeHint();
     // No dot offers hints once the paper is in.
     for (const id of nodes.keys()) syncPin(id);
     $('guessInput').disabled = true;
     $('guessButton').disabled = true;
     $('submitBtn').disabled = true;
-    showReport();
   }
 
-  /** Show every venue nobody found. */
-  function reveal() {
-    if (state.revealed) return;
-    state.revealed = true;
+  function clearShown() {
     closeHint();
+    for (const n of nodes.values()) {
+      Object.assign(n, { found: false, by: null, item: null, ticket: null, hintsSeen: 0 });
+      n.dot.classed('hinted', false);
+      n.label.text('');
+    }
+    Object.assign(state, { latest: null, unlocked: [], over: false, revealed: false });
     for (const id of nodes.keys()) syncPin(id);
-    updateScale();
-    $('revealBtn').disabled = true;
-    const missed = state.rows.filter((f) => !state.found.has(f.id)).sort((a, b) => b.lat - a.lat);
-    $('missed').innerHTML = missed.map((f) =>
-      `<span class="cat-${f.category}" title="${escapeHtml(`${f.city}${f.district}`)}">${escapeHtml(f.name)}</span>`).join('');
-    $('missedCount').textContent = `${missed.length} 間`;
-    $('missedSection').hidden = missed.length === 0;
+    for (const id of ['guessInput', 'guessButton', 'revealBtn', 'submitBtn']) $(id).disabled = false;
+    $('tickets').textContent = '';
+    $('rackEmpty').hidden = false;
+    $('missed').innerHTML = '';
+    $('missedSection').hidden = true;
+    $('toast').classList.remove('show');
+    hideTip();
+    setFeedback('', '');
+    closeReport();
   }
+
+  // Discord answers put the player's name before the feedback; the host's own do not.
+  const feedbackPrefix = (who) => (who === LOCAL_PLAYER ? '' : `${who}：`);
+
+  function onFound({ entry, message, scores }) {
+    const { item, who, gained } = entry;
+    const printed = $('tickets').querySelector('.ticket.latest');
+    if (printed) printed.classList.remove('latest');
+    drawFound(item, who);
+    state.latest = item.id;
+    nodes.get(item.id).ticket.classList.add('latest');
+    // Also takes the always-on label off the previous latest venue.
+    updateScale();
+    ripple(item.id);
+    placeHintCard();
+    renderCounts();
+    renderRanking(scores);
+    setFeedback(feedbackPrefix(who) + message, 'ok');
+    addFeed(entry);
+    showToast(item, who, gained, state.unlocked.length);
+  }
+
+  function onMiss({ entry, message }) {
+    setFeedback(feedbackPrefix(entry.who) + message, 'no');
+    addFeed(entry);
+  }
+
+  /** Clear the screen and draw the snapshot, without ripples, toasts or animations. */
+  function load(snapshot, host) {
+    state.host = host;
+    clearShown();
+    for (const { item, by } of snapshot.found) drawFound(item, by);
+    state.latest = snapshot.latest;
+    // Hints seen before, found venues included: they only change how the dot looks.
+    for (const [id, hints] of Object.entries(snapshot.hints)) {
+      const n = nodes.get(id);
+      n.hintsSeen = hints.length;
+      n.dot.classed('hinted', true);
+    }
+    if (snapshot.revealed) drawMissed(snapshot.missed);
+    if (snapshot.over) drawOver();
+    const example = snapshot.info.brandExample || '';
+    $('brandExample').textContent = example;
+    $('brandExample').hidden = !example;
+    state.clockOffset = snapshot.now - Date.now();
+    setTimer(snapshot.timer);
+    renderRanking(snapshot.scores);
+    renderFeed(snapshot.feed);
+    updateScale();
+    renderCounts();
+    // The loading cover stays until the first snapshot is drawn.
+    $('mapStatus')?.remove();
+    if (snapshot.over && !snapshot.revealed) showReport();
+    const input = $('guessInput');
+    if (state.active && !input.disabled) input.focus();
+  }
+
+  /** One event of this game from the room. Never sends a command: the room is still emitting it. */
+  function apply(event) {
+    switch (event.kind) {
+      case 'found':
+        onFound(event);
+        break;
+      case 'already':
+      case 'wrong':
+        onMiss(event);
+        break;
+      case 'hint':
+        showHint(event.id, event.hints);
+        break;
+      case 'timer':
+        setTimer(event.timer);
+        break;
+      case 'over':
+        drawOver();
+        setTimer(event.timer);
+        showReport();
+        break;
+      case 'reveal':
+        drawMissed(event.missed);
+        closeReport();
+        break;
+      case 'reset':
+        // A restarted game starts over from a fresh page and the room's blank snapshot.
+        location.reload();
+        break;
+      default:
+        // switch: the shell calls setActive.
+        break;
+    }
+  }
+
+  // ---------- report ----------
 
   function reportSummary() {
     const total = state.rows.length;
-    const found = state.found.size;
+    const found = state.unlocked.length;
     const pct = total ? Math.round((found / total) * 1000) / 10 : 0;
-    return { total, found, pct, time: formatTime(state.stoppedAt) };
+    return { total, found, pct, time: formatTime(elapsed()) };
   }
 
   function showReport() {
@@ -821,7 +856,7 @@
     const row = (label, got, all) => `<tr><td>${label}</td><td class="n">${got}</td><td class="n">${all}</td></tr>`;
     $('rpRows').innerHTML = CATEGORIES.map((c) => {
       const list = state.rows.filter((f) => f.category === c.key);
-      return row(c.label, list.filter((f) => state.found.has(f.id)).length, list.length);
+      return row(c.label, list.filter((f) => nodes.get(f.id).found).length, list.length);
     }).join('') + row('合計', r.found, r.total);
     $('rpRank').textContent = RANKS.find(([min]) => r.pct >= min)[1];
     $('rpReveal').hidden = state.revealed || r.found === r.total;
@@ -846,17 +881,48 @@
     $('reportOverlay').classList.remove('show');
   }
 
+  // ---------- host commands ----------
+
+  function showCommandError(cmd, err) {
+    console.error(`[game] ${cmd.action} failed`, err);
+    // Not instanceof Error: inside the shell the error comes from the shell's window.
+    const reason = err && err.message ? err.message : String(err);
+    const text = `操作失敗（${reason}），請重新整理頁面再試一次。`;
+    setFeedback(text, 'no');
+    // The report covers the answer card, so its note shows the failure too.
+    if ($('reportOverlay').classList.contains('show')) $('copyNote').textContent = text;
+  }
+
+  /** Send a command to the room; resolves to its result, or to undefined once a failure is shown. */
+  async function send(cmd) {
+    try {
+      const result = await state.host.send(cmd);
+      // A guess must come back with its result: the input is cleared or shaken by it.
+      if (cmd.action === 'guess' && (!result || typeof result !== 'object')) throw new Error('no result for the guess');
+      return result;
+    } catch (err) {
+      showCommandError(cmd, err);
+      return undefined;
+    }
+  }
+
   function bindUi() {
     const input = $('guessInput');
-    input.addEventListener('input', startTimer);
+    // The clock starts at the host's first keystroke.
+    let startSent = false;
+    input.addEventListener('input', () => {
+      if (startSent || state.timer.started) return;
+      startSent = true;
+      send({ action: 'start' });
+    });
     input.addEventListener('animationend', () => input.classList.remove('shake'));
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') input.value = '';
     });
-    $('guessForm').addEventListener('submit', (event) => {
+    $('guessForm').addEventListener('submit', async (event) => {
       event.preventDefault();
-      const res = guess(input.value);
-      if (res.status === 'correct') {
+      const res = await send({ action: 'guess', text: input.value });
+      if (res && res.status === 'correct') {
         input.value = '';
       } else if (input.value.trim()) {
         input.select();
@@ -876,21 +942,16 @@
     });
     $('hintClose').onclick = closeHint;
     $('submitBtn').onclick = () => {
-      if (confirm('確定交卷？交卷後就不能再作答了。')) finish();
+      if (confirm('確定交卷？交卷後就不能再作答了。')) send({ action: 'finish' });
     };
+    // The room hands the paper in before it reveals; its reveal event closes the report.
     $('revealBtn').onclick = () => {
-      if (state.over || confirm('公布所有還沒找到的場地？成績會以目前的進度結算。')) {
-        finish();
-        reveal();
-        closeReport();
-      }
+      if (state.over || confirm('公布所有還沒找到的場地？成績會以目前的進度結算。')) send({ action: 'reveal' });
     };
-    $('rpReveal').onclick = () => {
-      reveal();
-      closeReport();
-    };
+    $('rpReveal').onclick = () => send({ action: 'reveal' });
     $('rpCopy').onclick = copyReport;
-    $('rpRestart').onclick = () => location.reload();
+    // The room's reset event reloads the page.
+    $('rpRestart').onclick = () => send({ action: 'restart' });
     $('reportOverlay').addEventListener('click', (event) => {
       if (event.target === event.currentTarget) closeReport();
     });
@@ -910,23 +971,17 @@
     node.className = `status ${kind || ''}`;
   }
 
-  /** The shell shows this game (true) or another one (false); the clock runs only while it is shown. */
+  /** The shell shows this game (true) or another one (false); the room pauses and runs the clock. */
   function setActive(active) {
     state.active = Boolean(active);
-    if (state.active) {
-      runTimer();
-      const input = $('guessInput');
-      // Disabled while loading and after the paper is handed in; focusing it then does nothing.
-      if (!input.disabled) input.focus();
-    } else {
-      pauseTimer();
-      renderTimer();
-    }
+    const input = $('guessInput');
+    // Disabled until the snapshot arrives and after the paper is handed in; focusing it then does nothing.
+    if (state.active && !input.disabled) input.focus();
   }
 
   let resolveReady;
   let rejectReady;
-  // Settles once the data is loaded and the map is drawn; the shell holds Discord guesses until then.
+  // Settles once public.json is loaded and the map is drawn; the snapshot comes after that.
   const ready = new Promise((resolve, reject) => {
     resolveReady = resolve;
     rejectReady = reject;
@@ -936,7 +991,7 @@
   ready.catch(() => {});
 
   // Set while the script runs, not after the data loads: the shell looks for it as soon as the frame loads.
-  window.gameApi = { key: GAME, ready, guess, has, setActive, setDiscordStatus: setStatus };
+  window.gameView = { key: GAME, ready, load, apply, setActive, setStatus };
 
   // ---------- start ----------
 
@@ -946,82 +1001,56 @@
     return res.json();
   }
 
-  function showLoadProblem(message, isError) {
-    const status = $('mapStatus');
+  // Opened on its own, a failed page load reaches the page twice: from init() and from runStandalone().
+  let shownFailure = null;
+
+  function showLoadProblem(err, message, isError) {
+    shownFailure = err;
+    let status = $('mapStatus');
+    if (!status) {
+      // Removed once the snapshot is drawn; recreated for a failure that still comes after that.
+      status = document.createElement('div');
+      status.id = 'mapStatus';
+      status.className = 'map-status';
+      $('mapWrap').append(status);
+    }
     status.classList.toggle('error', isError);
     status.textContent = message;
     // Inside the shell the header status belongs to the shell's connection, not to this page.
     if (!embedded) setStatus('未連線', 'off');
   }
 
-  function indexVenues(venues, brands) {
-    state.rows = venues;
-    for (const f of venues) {
-      if (!CATEGORY.has(f.category)) throw new Error(`${f.id}: unknown category ${f.category}`);
-      state.byId.set(f.id, f);
-      for (const answer of f.answers) {
-        if (state.answerMap.has(answer) && state.answerMap.get(answer) !== f.id) {
-          console.error(`[game] answer "${answer}" belongs to both ${state.answerMap.get(answer)} and ${f.id}`);
-          continue;
-        }
-        state.answerMap.set(answer, f.id);
-      }
-    }
-    // Two names can shorten to the same label (two 後台 venues): those keep a longer form, then the full name.
-    const forms = [(f) => labelText(f.name), (f) => labelText(f.name, false), (f) => f.name];
-    let pending = venues;
-    for (const form of forms) {
-      const count = new Map();
-      for (const f of pending) count.set(form(f), (count.get(form(f)) || 0) + 1);
-      for (const f of pending) state.labels.set(f.id, form(f));
-      pending = pending.filter((f) => count.get(form(f)) > 1);
-      if (!pending.length) break;
-    }
-    for (const [brand, example] of Object.entries(brands || {})) state.brands.set(brand, example);
-    const first = [...state.brands.values()][0];
-    if (first) {
-      $('brandExample').textContent = `，例如 ${first}`;
-      $('brandExample').hidden = false;
-    }
+  function showLoadError(err) {
+    if (err === shownFailure) return;
+    console.error('[game] failed to load', err);
+    showLoadProblem(err, `載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`, true);
   }
 
   async function init() {
     bindUi();
     try {
-      const [data, topo] = await Promise.all([loadJson('answers.json'), loadJson('counties-10t.json')]);
-      if (!data || !Array.isArray(data.venues) || !data.venues.length) {
-        const err = new Error('answers.json has no venues');
+      const [rows, topo] = await Promise.all([loadJson('public.json'), loadJson('counties-10t.json')]);
+      if (!Array.isArray(rows) || !rows.length) {
+        const err = new Error('public.json has no venues');
         console.error('[game] nothing to play', err);
-        showLoadProblem('名單是空的，目前沒有可以作答的場地。', false);
+        showLoadProblem(err, '名單是空的，目前沒有可以作答的場地。', false);
         rejectReady(err);
         return;
       }
-      indexVenues(data.venues, data.brands);
+      for (const f of rows) {
+        if (!CATEGORY.has(f.category)) throw new Error(`${f.id}: unknown category ${f.category}`);
+      }
+      state.rows = rows;
       renderLegend();
       drawMap(topo);
-      renderCounts();
-      $('mapStatus').remove();
-      for (const id of ['guessInput', 'guessButton', 'revealBtn', 'submitBtn']) $(id).disabled = false;
-      if (state.active) $('guessInput').focus();
       resolveReady();
     } catch (err) {
-      console.error('[game] failed to load', err);
-      showLoadProblem(`載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`, true);
+      showLoadError(err);
       rejectReady(err);
-      return;
-    }
-    // Only take Discord guesses once the answers are loaded. Inside the shell page its connection serves every game.
-    if (!embedded) startBridge();
-  }
-
-  function startBridge() {
-    try {
-      GameKit.connectBridge({ getGame: () => GAME, onGuess: guess, onCheck: has, onStatus: setStatus });
-    } catch (err) {
-      console.error('[game] cannot start the Discord connection', err);
-      setStatus('未連線（無法啟動連線）', 'off');
     }
   }
 
   init();
+  // Inside the shell page the shell's room and connection serve every game.
+  if (!embedded) runStandalone(window.gameView, { key: GAME }).catch(showLoadError);
 })();
