@@ -135,6 +135,28 @@
           ]
         ]
       ]
+    },
+    {
+      "text": "Ｓ２Ｏ",
+      "parts": [
+        [
+          [
+            "S2O",
+            "latin"
+          ]
+        ]
+      ]
+    },
+    {
+      "text": "Bogota\u0301",
+      "parts": [
+        [
+          [
+            "Bogotá",
+            "latin"
+          ]
+        ]
+      ]
     }
   ],
   "join": [

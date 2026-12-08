@@ -523,6 +523,8 @@ import { norm } from '../shared/norm.js';
     renderFeed(snapshot.feed);
     updateScale();
     renderCounts();
+    // The loading cover stays until the first snapshot is drawn.
+    $('mapStatus')?.remove();
     if (snapshot.over && !snapshot.revealed) showReport();
     const input = $('guessInput');
     if (state.active && !input.disabled) input.focus();
@@ -617,6 +619,12 @@ import { norm } from '../shared/norm.js';
 
   /** Send a command to the room; resolves to its result, or to undefined once a failure is shown. */
   async function send(cmd) {
+    // Every command comes through here. There is no room before load(): the controls are disabled until
+    // then, so this only stops a path that missed that.
+    if (!state.host) {
+      showCommandError(cmd, new Error('the game has not loaded yet'));
+      return undefined;
+    }
     try {
       const result = await state.host.send(cmd);
       // A guess must come back with its result: the input is cleared or shaken by it.
@@ -713,49 +721,53 @@ import { norm } from '../shared/norm.js';
     return res.json();
   }
 
+  // Opened on its own, a failed page load reaches the page twice: from init() and from runStandalone().
   let shownFailure = null;
 
-  function showLoadError(err) {
-    // Opened on its own, a failed page load reaches here twice: from init() and from runStandalone().
-    if (err === shownFailure) return;
+  function showLoadProblem(err, message, isError) {
     shownFailure = err;
-    console.error('[game] failed to load', err);
     let status = $('mapStatus');
     if (!status) {
-      // Removed once the map is drawn; the page's own answers can still fail after that.
+      // Removed once the snapshot is drawn; recreated for a failure that still comes after that.
       status = document.createElement('div');
       status.id = 'mapStatus';
       status.className = 'map-status';
       $('mapWrap').append(status);
     }
-    status.classList.add('error');
-    status.textContent = `載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`;
+    status.classList.toggle('error', isError);
+    status.textContent = message;
+    // Inside the shell the header status belongs to the shell's connection, not to this page.
+    if (!embedded) setStatus('未連線', 'off');
+  }
+
+  function showLoadError(err) {
+    if (err === shownFailure) return;
+    console.error('[game] failed to load', err);
+    showLoadProblem(err, `載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`, true);
   }
 
   async function init() {
     bindUi();
     try {
       const [schools, topo] = await Promise.all([loadJson('public.json'), loadJson('counties-10t.json')]);
+      if (!Array.isArray(schools) || !schools.length) {
+        const err = new Error('public.json has no schools');
+        console.error('[game] nothing to play', err);
+        showLoadProblem(err, '名單是空的，目前沒有可以作答的學校。', false);
+        rejectReady(err);
+        return;
+      }
       state.schools = schools;
       renderBlocks();
       drawMap(topo);
-      renderCounts();
-      $('mapStatus').remove();
       resolveReady();
     } catch (err) {
       showLoadError(err);
-      // Inside the shell the header status belongs to the shell's connection, not to this failure.
-      if (!embedded) setStatus('未連線', 'off');
       rejectReady(err);
     }
   }
 
   init();
   // Inside the shell page the shell's room and connection serve every game.
-  if (!embedded) {
-    runStandalone(window.gameView, { key: GAME }).catch((err) => {
-      showLoadError(err);
-      setStatus('未連線', 'off');
-    });
-  }
+  if (!embedded) runStandalone(window.gameView, { key: GAME }).catch(showLoadError);
 })();

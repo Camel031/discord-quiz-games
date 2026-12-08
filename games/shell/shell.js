@@ -15,8 +15,9 @@ import { createLocalRoom } from '../shared/localroom.js';
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
   const games = new Map(); // key -> registry entry
-  // key -> { iframe, loaded, view, viewState, unsubscribe }. view is the gameView of the page the
-  // frame loaded last; viewState is 'ready' once that page got its snapshot, or 'failed'.
+  // key -> { iframe, loaded, view, viewState, unsubscribe, pageFailed }. view is the gameView of the
+  // page the frame loaded last; viewState is 'ready' once that page got its snapshot, or 'failed'.
+  // pageFailed is set when the failure was the page's own (its ready promise rejected).
   const frames = new Map();
   const roomLoads = new Map(); // key -> promise while that game's rules and answers load
   let current = null;
@@ -76,13 +77,19 @@ import { createLocalRoom } from '../shared/localroom.js';
     frame.unsubscribe = null;
     frame.view = null;
     frame.viewState = 'pending';
+    frame.pageFailed = false;
   }
 
   // Once both the page and the room's data are ready, give the page a snapshot, then pass it
   // that game's events. Events from before load() are already in the snapshot.
   function attachView(key, frame, view) {
     frame.view = view;
-    Promise.all([view.ready, loadRoomData(key)])
+    // A page whose own data failed shows its own error or empty state, so it stays in view.
+    const pageReady = Promise.resolve(view.ready).catch((err) => {
+      if (frame.view === view) frame.pageFailed = true;
+      throw err;
+    });
+    Promise.all([pageReady, loadRoomData(key)])
       .then(() => {
         if (frame.view !== view) return; // the frame loaded another page meanwhile
         // A command that throws (an unknown action) becomes a rejected promise.
@@ -90,7 +97,18 @@ import { createLocalRoom } from '../shared/localroom.js';
         view.load(room.snapshot(key), host);
         frame.unsubscribe = room.subscribe((event) => {
           // Skip a page that is being replaced; the next one gets its own snapshot.
-          if (event.game === key && viewOf(key) === view) view.apply(event);
+          if (event.game !== key || viewOf(key) !== view) return;
+          try {
+            view.apply(event);
+          } catch (err) {
+            // The page no longer matches the room: stop sending it events and fail the game, as when it
+            // fails to load, until the frame loads again.
+            console.error(`[shell] ${key} failed to show a ${event.kind} event`, err);
+            frame.unsubscribe();
+            frame.unsubscribe = null;
+            frame.viewState = 'failed';
+            refreshStage();
+          }
         });
         frame.viewState = 'ready';
       })
@@ -139,7 +157,7 @@ import { createLocalRoom } from '../shared/localroom.js';
     iframe.title = game.title;
     iframe.dataset.game = key;
     iframe.src = game.path;
-    const frame = { iframe, loaded: false, view: null, viewState: 'pending', unsubscribe: null };
+    const frame = { iframe, loaded: false, view: null, viewState: 'pending', unsubscribe: null, pageFailed: false };
     // Fires again whenever the game reloads itself (for example its own restart button).
     iframe.addEventListener('load', () => onFrameLoad(key));
     frames.set(key, frame);
@@ -180,11 +198,17 @@ import { createLocalRoom } from '../shared/localroom.js';
     else showMessage(`「${title}」載入中…`);
 
     let notice = '';
+    const failed = viewStateOf(current) === 'failed';
     if (frame.loaded && !viewOf(current)) {
       notice = `「${title}」沒有提供作答介面，Discord 的答案暫時送不進這個遊戲。`;
-    } else if (viewStateOf(current) === 'failed') {
+    } else if (failed) {
       notice = `「${title}」載入失敗，Discord 的答案暫時送不進這個遊戲。請重新整理頁面再試一次。`;
     }
+    // When the room's data failed to load or the page failed to draw the room's state, the page may still
+    // say it is loading or look playable, so only the notice is shown for that game. Every change of the
+    // current frame's state and every tab switch comes through here, so the frame shows again once it
+    // loads anew.
+    frame.iframe.classList.toggle('failed', failed && !frame.pageFailed);
     noticeEl.textContent = notice;
     noticeEl.hidden = !notice;
   }

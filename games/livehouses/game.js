@@ -87,8 +87,8 @@ import { norm } from '../shared/norm.js';
   // label...), known only once the venue is found or the answers are revealed.
   const nodes = new Map();
 
-  // A dot that still offers hints.
-  const isPending = (id) => !nodes.get(id).found && !state.revealed && !state.over;
+  // A dot that still offers hints. None does before load(), when there is no room to ask yet.
+  const isPending = (id) => state.host !== null && !nodes.get(id).found && !state.revealed && !state.over;
   const serialOf = (n) => String(n).padStart(3, '0');
 
   // ---------- timer ----------
@@ -894,6 +894,12 @@ import { norm } from '../shared/norm.js';
 
   /** Send a command to the room; resolves to its result, or to undefined once a failure is shown. */
   async function send(cmd) {
+    // Every command comes through here. There is no room before load(): the controls are disabled and no
+    // dot offers hints until then, so this only stops a path that missed that.
+    if (!state.host) {
+      showCommandError(cmd, new Error('the game has not loaded yet'));
+      return undefined;
+    }
     try {
       const result = await state.host.send(cmd);
       // A guess must come back with its result: the input is cleared or shaken by it.
@@ -910,7 +916,7 @@ import { norm } from '../shared/norm.js';
     // The clock starts at the host's first keystroke.
     let startSent = false;
     input.addEventListener('input', () => {
-      if (startSent || state.timer.started) return;
+      if (!state.host || startSent || state.timer.started) return;
       startSent = true;
       send({ action: 'start' });
     });

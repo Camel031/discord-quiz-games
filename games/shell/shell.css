@@ -107,6 +107,8 @@ body {
   visibility: hidden;
 }
 .game-frame.active { visibility: visible; }
+/* A game that failed in the shell: only the notice above is shown for it. */
+.game-frame.active.failed { visibility: hidden; }
 
 /* Loading, error and empty states of the shell itself, drawn over the frames. */
 .message {

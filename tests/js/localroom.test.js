@@ -243,6 +243,28 @@ test('restart clears only that game', () => {
   assert.deepEqual(kinds(events), ['timer', 'found', 'over']);
 });
 
+test('restarting a game that is not on screen leaves the current game running', () => {
+  const { room, clock, events } = setup();
+  room.command({ action: 'start' });
+  room.guess('乙', '小明');
+  room.command({ action: 'guess', game: 'two', text: '乙' });
+  clock.t = 2000;
+  const one = room.snapshot('one');
+  assert.deepEqual(one.timer, { started: true, bankedMs: 0, runStart: 1000, stoppedMs: null });
+  assert.deepEqual(one.found.map((f) => f.item.id), ['b']);
+
+  events.length = 0;
+  clock.t = 3000;
+  assert.equal(room.command({ action: 'restart', game: 'two' }), undefined);
+  assert.deepEqual(events.map(strip), [{ kind: 'reset', game: 'two' }]);
+  assert.equal(room.current, 'one');
+  // The current game's clock keeps running from the same start, and its finds stay.
+  assert.deepEqual(room.snapshot('one'), { ...one, now: 3000 });
+  const two = room.snapshot('two');
+  assert.deepEqual(two.found, []);
+  assert.deepEqual(two.timer, BLANK_TIMER);
+});
+
 test('host guess is credited to LOCAL_PLAYER', () => {
   assert.equal(LOCAL_PLAYER, '本機');
   assert.equal(FEED_SIZE, 6);
