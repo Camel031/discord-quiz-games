@@ -1,9 +1,11 @@
 import { env } from 'cloudflare:workers';
-import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import worker from '../../worker/index.js';
+import { ORPHAN_GRACE_MS } from '../../worker/limits.js';
 import { roomName } from '../../worker/registry.js';
+import { saveRoom } from '../../worker/roomstore.js';
 import { applySchema } from './helpers.js';
 
 const ORIGIN = 'https://quiz.example';
@@ -63,6 +65,25 @@ const calls = (method) => devRecorder.calls.filter((c) => c.method === method);
 const edits = () => calls('editOriginal').map((c) => c.args[1].content);
 const openRows = (guildId) =>
   env.DB.prepare('SELECT code, channel_id, ended_at FROM rooms WHERE guild_id = ?').bind(guildId).all().then((r) => r.results);
+const endedAt = (code) => env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first('ended_at');
+
+/** An open D1 row with no Room DO behind it, as left by a failed open; old enough to be reclaimed. */
+async function insertOrphan(code, guildId, channelId, createdAt = Date.now() - 2 * ORPHAN_GRACE_MS) {
+  await env.DB.prepare('INSERT INTO rooms (code, guild_id, channel_id, host_user_id, created_at) VALUES (?, ?, ?, ?, ?)')
+    .bind(code, guildId, channelId, 'user-1', createdAt)
+    .run();
+}
+
+/** Make the channel's Room DO look like an end that failed halfway: everyone was told, D1 still open. */
+async function halfEnd(guildId, channelId) {
+  const stub = env.ROOM.getByName(roomName(guildId, channelId));
+  await runInDurableObject(stub, (instance, state) => {
+    instance.meta = { ...instance.meta, endingAt: Date.now(), endReason: 'host' };
+    instance.room = null;
+    instance.summary = { games: [] };
+    saveRoom(state.storage.kv, { meta: instance.meta, summary: instance.summary });
+  });
+}
 
 describe('interactions endpoint', () => {
   it('bad signatures get 401', async () => {
@@ -214,6 +235,89 @@ describe('interactions endpoint', () => {
     const rows = await openRows(guildId);
     expect(rows[0].ended_at).not.toBeNull();
     expect(calls('postMessage').some((c) => c.args[0] === channelId && c.args[1].startsWith('Room ended. Results:'))).toBe(true);
+  });
+
+  it('start reclaims a channel whose D1 row has no room behind it', async () => {
+    const guildId = 'g-orphan-start';
+    const channelId = 'c-orphan-start';
+    await insertOrphan('orphanaaaa', guildId, channelId);
+    await interact(command('start', { guildId, channelId }));
+    expect(edits()[0]).toMatch(/^Host link \(keep it private\): https:\/\/quiz\.example\/r\/[a-z0-9]{10}#host=/);
+    expect(calls('postMessage')).toHaveLength(1);
+    expect(await endedAt('orphanaaaa')).not.toBeNull();
+    const open = (await openRows(guildId)).filter((row) => row.ended_at === null);
+    expect(open).toHaveLength(1);
+    expect(open[0].code).not.toBe('orphanaaaa');
+    expect(await env.ROOM.getByName(roomName(guildId, channelId)).info()).toMatchObject({ open: true, code: open[0].code });
+  });
+
+  it('start reclaims a row whose code is not the one the room was opened with', async () => {
+    const guildId = 'g-orphan-old';
+    const channelId = 'c-orphan-old';
+    await interact(command('start', { guildId, channelId }));
+    await interact(command('end', { guildId, channelId }));
+    // The room ended cleanly; a later open failed and left this row behind.
+    await insertOrphan('orphanbbbb', guildId, channelId);
+    devRecorder.clear();
+    await interact(command('start', { guildId, channelId }));
+    expect(edits()[0]).toMatch(/^Host link /);
+    expect(await endedAt('orphanbbbb')).not.toBeNull();
+  });
+
+  it('start leaves a fresh row alone, since its own start may still be opening the room', async () => {
+    const guildId = 'g-orphan-fresh';
+    const channelId = 'c-orphan-fresh';
+    await insertOrphan('orphancccc', guildId, channelId, Date.now());
+    await interact(command('start', { guildId, channelId }));
+    expect(edits()).toEqual(['There is already a room in this channel: https://quiz.example/r/orphancccc']);
+    expect(await endedAt('orphancccc')).toBeNull();
+    expect(calls('postMessage')).toHaveLength(0);
+  });
+
+  it('start leaves a half-ended room to finish its own end', async () => {
+    const guildId = 'g-half-start';
+    const channelId = 'c-half-start';
+    await interact(command('start', { guildId, channelId }));
+    const [{ code }] = await openRows(guildId);
+    await env.DB.prepare('UPDATE rooms SET created_at = ? WHERE code = ?').bind(Date.now() - 2 * ORPHAN_GRACE_MS, code).run();
+    await halfEnd(guildId, channelId);
+    devRecorder.clear();
+    await interact(command('start', { guildId, channelId }));
+    expect(edits()).toEqual([`There is already a room in this channel: https://quiz.example/r/${code}`]);
+    expect(await endedAt(code)).toBeNull();
+
+    // /end lets the room finish its end, which closes the row.
+    devRecorder.clear();
+    await interact(command('end', { guildId, channelId }));
+    expect(edits()).toEqual(['Room ended.']);
+    expect(await endedAt(code)).not.toBeNull();
+  });
+
+  it('end closes a D1 row that has no room behind it', async () => {
+    const guildId = 'g-orphan-end';
+    const channelId = 'c-orphan-end';
+    await insertOrphan('orphandddd', guildId, channelId);
+    await interact(command('end', { guildId, channelId }));
+    expect(edits()).toEqual(['Room ended.']);
+    expect(await endedAt('orphandddd')).not.toBeNull();
+    expect(calls('postMessage')).toHaveLength(0);
+  });
+
+  it('end closes a stray row instead of repeating the last summary', async () => {
+    const guildId = 'g-orphan-summary';
+    const channelId = 'c-orphan-summary';
+    await interact(command('start', { guildId, channelId }));
+    await interact(command('end', { guildId, channelId }));
+    await insertOrphan('orphaneeee', guildId, channelId);
+    devRecorder.clear();
+    await interact(command('end', { guildId, channelId }));
+    expect(edits()).toEqual(['Room ended.']);
+    expect(await endedAt('orphaneeee')).not.toBeNull();
+    expect(calls('postMessage')).toHaveLength(0);
+    // The channel is free again.
+    devRecorder.clear();
+    await interact(command('start', { guildId, channelId }));
+    expect(edits()[0]).toMatch(/^Host link /);
   });
 
   it('rooms lists the open rooms', async () => {

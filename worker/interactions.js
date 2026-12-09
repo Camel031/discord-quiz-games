@@ -1,7 +1,8 @@
 import { PERMISSIONS, REQUIRED_BOT_PERMISSIONS } from './commands.js';
 import { getDiscord } from './discord.js';
 import { GAMES, gameByKey } from './games.js';
-import { closeRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
+import { ORPHAN_GRACE_MS } from './limits.js';
+import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
 import { verifyDiscordRequest } from './verify.js';
 
 const PONG = 1;
@@ -46,6 +47,15 @@ function helpText() {
 const viewerUrl = (origin, code) => `${origin}/r/${code}`;
 const roomStub = (env, guildId, channelId) => env.ROOM.getByName(roomName(guildId, channelId));
 
+// An open D1 row is an orphan when the channel's Room DO is neither open nor ending with its code,
+// for example after an open that failed and a close that failed too. A half-ended room finishes its
+// own end, and a row younger than ORPHAN_GRACE_MS may belong to a /start still opening its room.
+async function isOrphan(stub, room) {
+  if (Date.now() - room.createdAt < ORPHAN_GRACE_MS) return false;
+  const info = await stub.info();
+  return info.code !== room.code || (!info.open && !info.ending);
+}
+
 async function startRoom({ env, discord, interaction, origin, hostUserId }) {
   const { guild_id: guildId, channel_id: channelId, token } = interaction;
   const key = interaction.data.options?.find((o) => o.name === 'game')?.value ?? GAMES[0].key;
@@ -53,7 +63,16 @@ async function startRoom({ env, discord, interaction, origin, hostUserId }) {
   if (!game) return discord.editOriginal(token, { content: 'Unknown game.' });
 
   const now = Date.now();
-  const opened = await openRoom(env.DB, { guildId, channelId, hostUserId, now });
+  const stub = roomStub(env, guildId, channelId);
+  const request = { guildId, channelId, hostUserId, now };
+  let opened = await openRoom(env.DB, request);
+  if (opened.existing) {
+    const row = await findOpenRoom(env.DB, opened.existing);
+    if (row && (await isOrphan(stub, row))) {
+      await closeRoom(env.DB, row.code, Date.now());
+      opened = await openRoom(env.DB, request);
+    }
+  }
   if (opened.existing) {
     return discord.editOriginal(token, {
       content: `There is already a room in this channel: ${viewerUrl(origin, opened.existing)}`,
@@ -69,7 +88,7 @@ async function startRoom({ env, discord, interaction, origin, hostUserId }) {
   const { code } = opened;
   let hostSecret;
   try {
-    ({ hostSecret } = await roomStub(env, guildId, channelId).open({
+    ({ hostSecret } = await stub.open({
       code, guildId, channelId, hostUserId, game: game.key, now,
     }));
   } catch (err) {
@@ -107,7 +126,8 @@ async function roomCommand({ env, discord, interaction, origin, name, hostUserId
   const stub = roomStub(env, guildId, channelId);
 
   if (name === 'end') {
-    await stub.end('command');
+    if (await isOrphan(stub, room)) await closeRoom(env.DB, room.code, Date.now());
+    else await stub.end('command');
     return edit('Room ended.');
   }
   if (name === 'game') {

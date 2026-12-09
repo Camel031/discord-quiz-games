@@ -351,6 +351,8 @@ export class RoomDO extends DurableObject {
       current: open ? this.room.current : null,
       viewers: this.#sockets(['viewer']).length,
       open,
+      // An end is under way or failed halfway; the room finishes it itself (alarm or end()).
+      ending: this.#isHalfEnded(),
       found,
     };
   }

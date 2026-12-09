@@ -48,6 +48,27 @@ describe('room registry', () => {
     expect(rows).toHaveLength(1);
   });
 
+  it('an insert that went through but reported a failure still opens the room', async () => {
+    // D1 stored the row, then the call failed (for example the reply was lost).
+    const db = {
+      prepare(sql) {
+        const statement = env.DB.prepare(sql);
+        if (!sql.startsWith('INSERT INTO rooms')) return statement;
+        return {
+          bind: (...args) => ({
+            run: async () => {
+              await statement.bind(...args).run();
+              throw new Error('network connection lost');
+            },
+          }),
+        };
+      },
+    };
+    const opened = await openRoom(db, { guildId: 'g1', channelId: 'c1', hostUserId: 'u1', now: 1000 });
+    expect(opened.code).toBeTypeOf('string');
+    expect(await findOpenRoom(env.DB, opened.code)).toMatchObject({ code: opened.code, channelId: 'c1' });
+  });
+
   it('three rooms per server', async () => {
     for (const c of ['c1', 'c2', 'c3']) expect((await open('g1', c)).code).toBeTypeOf('string');
     expect(await open('g1', 'c4')).toEqual({ full: 'guild' });

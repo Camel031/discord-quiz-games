@@ -103,8 +103,9 @@ export async function openRoom(db, { guildId, channelId, hostUserId, now }) {
       return { code };
     } catch (err) {
       // Either rooms_open_channel fired (another start won the race) or the code collided.
+      // A winner with this very code means the insert went through and only its reply failed.
       const winner = await findOpenRoomInChannel(db, guildId, channelId);
-      if (winner) return { existing: winner.code };
+      if (winner) return winner.code === code ? { code } : { existing: winner.code };
       if (attempt === INSERT_ATTEMPTS - 1) throw err;
     }
   }

@@ -6,6 +6,9 @@ export const LIFETIME_MS = 12 * 60 * 60 * 1000;
 export const MAX_VIEWERS_PER_ROOM = 200;
 export const MAX_ROOMS_PER_GUILD = 3;
 export const MAX_ROOMS_TOTAL = 30;
+// An open D1 row this young may belong to a /start that is still opening its room, so the
+// commands do not treat it as an orphan yet. Longer than the 30 s a Worker's waitUntil may run.
+export const ORPHAN_GRACE_MS = 60_000;
 export const PLAYER_MESSAGE_LIMIT = 8;
 export const PLAYER_MESSAGE_WINDOW_MS = 10_000;
 export const REACTIONS_PER_SECOND = 1.5;
