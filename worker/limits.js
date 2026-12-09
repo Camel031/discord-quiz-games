@@ -1,0 +1,19 @@
+/** Every limit of the public rooms in one place. Times are in milliseconds. */
+
+export const ROOM_CODE_LENGTH = 10;
+export const IDLE_MS = 30 * 60 * 1000;
+export const LIFETIME_MS = 12 * 60 * 60 * 1000;
+export const MAX_VIEWERS_PER_ROOM = 200;
+export const MAX_ROOMS_PER_GUILD = 3;
+export const MAX_ROOMS_TOTAL = 30;
+export const PLAYER_MESSAGE_LIMIT = 8;
+export const PLAYER_MESSAGE_WINDOW_MS = 10_000;
+export const REACTIONS_PER_SECOND = 1.5;
+export const REACTION_BURST = 3;
+export const REACTION_QUEUE_SIZE = 20;
+export const REACTION_BLOCK_MS = 10 * 60 * 1000;
+export const HOST_COMMANDS_PER_SECOND = 5;
+export const RESYNC_MIN_MS = 2000;
+export const RECENT_MESSAGE_IDS = 200;
+export const GATEWAY_CHECK_MS = 15_000;
+export const CLIENT_MESSAGE_MAX_CHARS = 4096;
