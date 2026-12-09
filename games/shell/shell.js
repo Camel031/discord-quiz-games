@@ -1,12 +1,20 @@
 import { createLocalRoom } from '../shared/localroom.js';
+import { createRemoteRoom } from '../shared/remoteroom.js';
 
 // Shell page: one tab per game, one iframe per game, the single Discord bridge connection, and
 // the local room that matches answers and keeps the state of every game. A game page only shows
 // its snapshot and events (window.gameView; see the contract in shared/gamekit.js).
+//
+// Two modes. At /r/<code> (public mode) there is no bridge and no local room: the room lives on
+// the worker and `remote` (shared/remoteroom.js) brings its snapshots and events. Everywhere else
+// (single-machine mode) the shell works as it always did.
 (() => {
   'use strict';
 
   const REGISTRY_URL = '/shell/games.json';
+  const PUBLIC_PATH = /^\/r\/([a-z0-9]{10})\/?$/;
+  const VIEWER_TAB_TITLE = '由主持人切換';
+  const publicMatch = PUBLIC_PATH.exec(location.pathname);
 
   const tabsEl = document.getElementById('tabs');
   const stageEl = document.getElementById('stage');
@@ -21,7 +29,12 @@ import { createLocalRoom } from '../shared/localroom.js';
   const frames = new Map();
   const roomLoads = new Map(); // key -> promise while that game's rules and answers load
   let current = null;
-  const room = createLocalRoom({ current });
+  const room = publicMatch ? null : createLocalRoom({ current });
+  // The host secret is in the URL fragment, which the browser never sends to a server.
+  const remote = publicMatch
+    ? createRemoteRoom({ code: publicMatch[1], token: new URLSearchParams(location.hash.slice(1)).get('host') })
+    : null;
+  let roomOver = false; // public mode: the room ended or is gone, so the games are hidden
   let bridge = null;
   let discordStatus = { text: '連線中', kind: '' };
 
@@ -84,6 +97,10 @@ import { createLocalRoom } from '../shared/localroom.js';
   // that game's events. Events from before load() are already in the snapshot.
   function attachView(key, frame, view) {
     frame.view = view;
+    if (remote) {
+      attachRemoteView(key, frame, view);
+      return;
+    }
     // A page whose own data failed shows its own error or empty state, so it stays in view.
     const pageReady = Promise.resolve(view.ready).catch((err) => {
       if (frame.view === view) frame.pageFailed = true;
@@ -117,6 +134,138 @@ import { createLocalRoom } from '../shared/localroom.js';
         if (frame.view === view) frame.viewState = 'failed';
       })
       .finally(refreshStage);
+  }
+
+  // ---------- public mode: the room on the worker ----------
+
+  // The host sends commands for its game; a viewer's page gets null and shows no controls.
+  function remoteHost(key) {
+    return remote.role === 'host' ? { send: (cmd) => remote.command({ ...cmd, game: key }) } : null;
+  }
+
+  // Give the page a full snapshot, once the page itself is ready and the room has sent one. Runs
+  // again for every new snapshot (first load, resync, reconnect).
+  function loadRemoteFrame(key, frame, view) {
+    if (!view || frame.view !== view || !frame.pageOk || !remote.has(key) || viewOf(key) !== view) return;
+    try {
+      view.load(remote.snapshot(key), remoteHost(key));
+      frame.viewState = 'ready';
+    } catch (err) {
+      console.error(`[shell] ${key} failed to show the room`, err);
+      frame.viewState = 'failed';
+    }
+    refreshStage();
+  }
+
+  function attachRemoteView(key, frame, view) {
+    frame.pageOk = false;
+    Promise.resolve(view.ready)
+      .then(() => {
+        if (frame.view !== view) return;
+        frame.pageOk = true;
+        loadRemoteFrame(key, frame, view);
+      })
+      .catch((err) => {
+        console.error(`[shell] ${key} failed to load`, err);
+        if (frame.view !== view) return;
+        frame.pageFailed = true;
+        frame.viewState = 'failed';
+        refreshStage();
+      });
+  }
+
+  function onRemoteEvent(event) {
+    const frame = frames.get(event.game);
+    if (frame && frame.viewState === 'ready' && viewOf(event.game) === frame.view) {
+      try {
+        frame.view.apply(event);
+      } catch (err) {
+        // The page no longer matches the room; it gets a new snapshot on the next reload.
+        console.error(`[shell] ${event.game} failed to show a ${event.kind} event`, err);
+        frame.viewState = 'failed';
+        refreshStage();
+      }
+    }
+    if (event.kind === 'switch') showRemoteGame(event.current ?? event.game);
+  }
+
+  function onRemoteReload() {
+    for (const [key, frame] of frames) loadRemoteFrame(key, frame, frame.view);
+    showRemoteGame(remote.current);
+    markTabRoles();
+  }
+
+  // The host's and the viewers' current game is whatever the room's last switch event says.
+  function showRemoteGame(key) {
+    if (roomOver || key === current || !isPlayable(key)) return;
+    const previous = current;
+    current = key;
+    if (previous) callGame(previous, 'setActive', false);
+    const frame = frames.get(key) || createFrame(key);
+    for (const [k, f] of frames) f.iframe.classList.toggle('active', k === key);
+    if (frame.loaded) callGame(key, 'setActive', true);
+    markCurrentTab();
+    if (frame.loaded) showDiscordStatus(key);
+    refreshStage();
+  }
+
+  function onRemoteTab(key) {
+    if (remote.role !== 'host') return;
+    // The tab changes when the room's switch event comes back, so every screen follows the room.
+    remote.command({ action: 'switch', game: key }).catch((err) => {
+      console.error('[shell] switching the game failed', err);
+      noticeEl.textContent = '切換遊戲失敗，請稍後再試。';
+      noticeEl.hidden = false;
+    });
+  }
+
+  function markTabRoles() {
+    const viewer = remote.role !== 'host';
+    for (const button of tabsEl.querySelectorAll('.tab:not(:disabled)')) {
+      if (viewer) {
+        button.setAttribute('aria-disabled', 'true');
+        button.title = VIEWER_TAB_TITLE;
+      } else {
+        button.removeAttribute('aria-disabled');
+        button.removeAttribute('title');
+      }
+    }
+  }
+
+  // The room ended (summary) or does not exist (null): hide the games and say so.
+  function showRoomOver(summary) {
+    if (roomOver && !summary) return;
+    roomOver = true;
+    for (const frame of frames.values()) frame.iframe.hidden = true;
+    noticeEl.hidden = true;
+    const box = document.createElement('div');
+    box.className = 'summary';
+    const heading = document.createElement('h2');
+    heading.textContent = '房間已結束';
+    box.append(heading);
+    for (const game of (summary && summary.games) || []) {
+      const section = document.createElement('section');
+      const title = document.createElement('h3');
+      title.textContent = `${game.title}：解鎖 ${game.found} / ${game.total}`;
+      section.append(title);
+      if (game.top.length) {
+        const list = document.createElement('ol');
+        for (const row of game.top) {
+          const item = document.createElement('li');
+          item.textContent = `${row.name}　${row.points} 分`;
+          list.append(item);
+        }
+        section.append(list);
+      } else {
+        const none = document.createElement('p');
+        none.textContent = '沒有人答對';
+        section.append(none);
+      }
+      box.append(section);
+    }
+    messageEl.replaceChildren(box);
+    messageEl.className = 'message over';
+    messageEl.hidden = false;
   }
 
   // 'ready' only once the page the frame shows now got its snapshot.
@@ -191,6 +340,7 @@ import { createLocalRoom } from '../shared/localroom.js';
 
   // Loading cover until the current frame has loaded, and a notice when the game cannot take guesses.
   function refreshStage() {
+    if (roomOver) return;
     const frame = frames.get(current);
     if (!frame) return;
     const { title } = games.get(current);
@@ -199,7 +349,10 @@ import { createLocalRoom } from '../shared/localroom.js';
 
     let notice = '';
     const failed = viewStateOf(current) === 'failed';
-    if (frame.loaded && !viewOf(current)) {
+    if (remote) {
+      if (frame.loaded && !viewOf(current)) notice = `「${title}」沒有提供作答介面。`;
+      else if (failed) notice = `「${title}」載入失敗。請重新整理頁面再試一次。`;
+    } else if (frame.loaded && !viewOf(current)) {
       notice = `「${title}」沒有提供作答介面，Discord 的答案暫時送不進這個遊戲。`;
     } else if (failed) {
       notice = `「${title}」載入失敗，Discord 的答案暫時送不進這個遊戲。請重新整理頁面再試一次。`;
@@ -223,7 +376,7 @@ import { createLocalRoom } from '../shared/localroom.js';
       button.dataset.game = game.key;
       button.textContent = game.title;
       if (game.ready) {
-        button.addEventListener('click', () => select(game.key));
+        button.addEventListener('click', () => (remote ? onRemoteTab(game.key) : select(game.key)));
       } else {
         button.disabled = true;
         const badge = document.createElement('span');
@@ -334,6 +487,15 @@ import { createLocalRoom } from '../shared/localroom.js';
       return;
     }
 
+    if (remote) {
+      // No game key in the hash and no hashchange: the room's switch events decide the game.
+      markTabRoles();
+      remote.subscribe(onRemoteEvent);
+      remote.onReload(onRemoteReload);
+      if (remote.current) onRemoteReload();
+      return;
+    }
+
     const wanted = location.hash.slice(1);
     const first = isPlayable(wanted) ? wanted : playable[0].key;
     // Fix a missing or unplayable hash without leaving it in the history.
@@ -350,6 +512,14 @@ import { createLocalRoom } from '../shared/localroom.js';
     }
   }
 
+  if (remote) {
+    remote.onEnded(showRoomOver);
+    remote.onStatus((text, kind) => {
+      setDiscordStatus(text, kind);
+      // Closed with 4004 and no ended message: the room is gone.
+      if (text === '房間已結束') showRoomOver(null);
+    });
+  }
   watchTabBarWidth();
   start();
 })();

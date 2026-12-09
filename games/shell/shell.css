@@ -129,6 +129,26 @@ body {
 }
 .message.error { color: var(--error); font-weight: 600; }
 
+/* Public room: a viewer's tabs only show which game the host picked. */
+.tab[aria-disabled="true"] { cursor: default; }
+.tab[aria-disabled="true"]:not([aria-current="true"]):hover { background: transparent; color: var(--bar-text); }
+
+/* Public room: the result list after the room ended. */
+.message.over { overflow-y: auto; }
+.summary {
+  /* auto margins center the list when it fits and keep its top reachable when it does not */
+  margin: auto;
+  max-width: 32rem;
+  width: 100%;
+  color: var(--text);
+  text-align: left;
+}
+.summary h2 { margin: 0 0 16px; font-size: 22px; text-align: center; }
+.summary h3 { margin: 16px 0 6px; font-size: 17px; }
+.summary p { margin: 0; color: var(--muted); }
+.summary ol { margin: 0; padding-left: 1.6em; }
+.summary li { padding: 2px 0; }
+
 @media (prefers-reduced-motion: no-preference) {
   .tab { transition: background-color 120ms ease-out, color 120ms ease-out; }
 }

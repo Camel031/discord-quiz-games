@@ -18,8 +18,10 @@
 //     shell answers Discord guesses with "game is loading", and after a failure of either with
 //     "game failed to load".
 //   - load(snapshot, host): called once when ready and the room's data are in, and again
-//     after the page reloads itself. Clear the screen and draw the snapshot, without
-//     animations. host.send(command) returns a Promise: it resolves to the command's result
+//     after the page reloads itself (in a public room also for every new full snapshot after a
+//     resync or reconnect). Clear the screen and draw the snapshot, without animations. host is
+//     null for a viewer of a public room: show no controls and send nothing. Otherwise
+//     host.send(command) returns a Promise: it resolves to the command's result
 //     (only { action: 'guess', text } has one: { game, status, gained, message, found,
 //     total }) and rejects for an unknown action. Commands: guess, start, finish, reveal,
 //     restart, hint (with item).
