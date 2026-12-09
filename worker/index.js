@@ -1,8 +1,25 @@
+import { findOpenRoom, openRoom, roomName } from './registry.js';
+
 export { RoomDO } from './room.js';
 export { GatewayDO } from './gateway.js';
 
 // Keep in step with run_worker_first in wrangler.jsonc.
 const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
+
+const CODE_RE = /^[a-z0-9]{10}$/;
+const ROOM_PAGE = /^\/r\/([^/]+)$/;
+const ROOM_SOCKET = /^\/ws\/([^/]+)$/;
+const FESTIVAL_IMAGE = /^\/festivals\/img\/([A-Za-z0-9-]+)\.webp$/;
+const DEV_ROOMS = /^\/dev\/rooms$/;
+const DEV_ROOM_MESSAGES = /^\/dev\/rooms\/([^/]+)\/messages$/;
+const DEV_ROOM_DISCORD = /^\/dev\/rooms\/([^/]+)\/discord$/;
+
+const NOT_FOUND_PAGE = `<!doctype html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>找不到房間</title></head>
+<body><p>找不到這個房間，可能已經結束了。</p></body>
+</html>
+`;
 
 // Same framing policy as webserver.py; games/_headers covers direct Static Assets hits.
 function withFrameHeaders(response) {
@@ -12,12 +29,107 @@ function withFrameHeaders(response) {
   return out;
 }
 
+const notFound = () => new Response('Not found', { status: 404 });
+const json = (value, status = 200) => Response.json(value, { status });
+
+async function readJson(request) {
+  try {
+    const body = await request.json();
+    return body !== null && typeof body === 'object' && !Array.isArray(body) ? body : {};
+  } catch {
+    return {};
+  }
+}
+
+const roomStub = (env, room) => env.ROOM.getByName(roomName(room.guildId, room.channelId));
+
+async function roomPage(request, env, code) {
+  if (!CODE_RE.test(code) || !(await findOpenRoom(env.DB, code))) {
+    return new Response(NOT_FOUND_PAGE, {
+      status: 404,
+      headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' },
+    });
+  }
+  const shell = await env.ASSETS.fetch(new URL('/shell/', request.url));
+  const res = new Response(shell.body, shell);
+  res.headers.set('Cache-Control', 'no-store');
+  return res;
+}
+
+async function roomSocket(request, env, code) {
+  if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+    return new Response('Expected a WebSocket upgrade', { status: 426 });
+  }
+  if (request.headers.get('Origin') !== new URL(request.url).origin) {
+    return new Response('Forbidden origin', { status: 403 });
+  }
+  const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
+  if (!room) return notFound();
+  return roomStub(env, room).fetch(request);
+}
+
+async function festivalImage(request, env, id) {
+  const url = new URL(request.url);
+  const code = url.searchParams.get('room') ?? '';
+  const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
+  if (!room || !(await roomStub(env, room).canShowImage('festivals', id))) return notFound();
+  const image = await env.ASSETS.fetch(new URL(url.pathname, url));
+  if (!image.ok) return notFound();
+  const res = new Response(image.body, image);
+  res.headers.set('Cache-Control', 'private, max-age=3600');
+  return res;
+}
+
+// Fake Discord input for local development; only reachable when DEV_MODE is '1'.
+async function devRoutes(request, env) {
+  const { pathname, origin } = new URL(request.url);
+  const { method } = request;
+
+  if (method === 'POST' && DEV_ROOMS.test(pathname)) {
+    const { guildId = 'dev-guild', channelId = crypto.randomUUID(), game = 'universities' } = await readJson(request);
+    const now = Date.now();
+    const hostUserId = 'dev-host';
+    const opened = await openRoom(env.DB, { guildId, channelId, hostUserId, now });
+    if (!opened.code) return json(opened, 409);
+    const { code } = opened;
+    const { hostSecret } = await env.ROOM.getByName(roomName(guildId, channelId)).open({
+      code, guildId, channelId, hostUserId, game, now,
+    });
+    const viewerUrl = `${origin}/r/${code}`;
+    return json({ code, viewerUrl, hostUrl: `${viewerUrl}#host=${hostSecret}` });
+  }
+
+  const messages = method === 'POST' ? pathname.match(DEV_ROOM_MESSAGES) : null;
+  const discord = method === 'GET' ? pathname.match(DEV_ROOM_DISCORD) : null;
+  const code = (messages ?? discord)?.[1];
+  if (code === undefined) return notFound();
+  const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
+  if (!room) return notFound();
+
+  if (discord) return json(await roomStub(env, room).devDiscordLog());
+  const { authorId = 'dev-user', name = 'dev', content, messageId = crypto.randomUUID() } = await readJson(request);
+  if (typeof content !== 'string') return json({ error: 'content must be a string' }, 400);
+  const { guildId, channelId } = room;
+  return json(await roomStub(env, room).chatMessage({ messageId, guildId, channelId, authorId, name, content }));
+}
+
+async function route(request, env) {
+  const { pathname } = new URL(request.url);
+  if (request.method === 'GET') {
+    const page = pathname.match(ROOM_PAGE);
+    if (page) return roomPage(request, env, page[1]);
+    const socket = pathname.match(ROOM_SOCKET);
+    if (socket) return roomSocket(request, env, socket[1]);
+    const image = pathname.match(FESTIVAL_IMAGE);
+    if (image) return festivalImage(request, env, image[1]);
+  }
+  if (/^\/dev\//.test(pathname) && env.DEV_MODE === '1') return devRoutes(request, env);
+  if (WORKER_FIRST.some((re) => re.test(pathname))) return notFound();
+  return env.ASSETS.fetch(request);
+}
+
 export default {
   async fetch(request, env, ctx) {
-    const { pathname } = new URL(request.url);
-    if (WORKER_FIRST.some((re) => re.test(pathname))) {
-      return withFrameHeaders(new Response('Not found', { status: 404 }));
-    }
-    return withFrameHeaders(await env.ASSETS.fetch(request));
+    return withFrameHeaders(await route(request, env, ctx));
   },
 };

@@ -1,0 +1,112 @@
+import { env } from 'cloudflare:workers';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import worker from '../../worker/index.js';
+import { devRecorder } from '../../worker/discord.js';
+import { roomName } from '../../worker/registry.js';
+import { applySchema } from './helpers.js';
+
+const ORIGIN = 'https://quiz.example';
+const CODE = /^[a-z0-9]{10}$/;
+
+beforeAll(() => applySchema(env.DB));
+beforeEach(() => devRecorder.clear());
+
+/** Call the worker the way the runtime does, with a collectable ExecutionContext. */
+async function call(path, { method = 'GET', headers = {}, body, vars = {} } = {}) {
+  const pending = [];
+  const ctx = { waitUntil: (p) => pending.push(p), passThroughOnException() {} };
+  const init = { method, headers };
+  if (body !== undefined) {
+    init.body = JSON.stringify(body);
+    init.headers = { 'Content-Type': 'application/json', ...headers };
+  }
+  const res = await worker.fetch(new Request(ORIGIN + path, init), { ...env, ...vars }, ctx);
+  await Promise.all(pending);
+  return res;
+}
+
+const devRoom = async (body = {}) => (await call('/dev/rooms', { method: 'POST', body })).json();
+const devMessage = async (code, body) =>
+  (await call(`/dev/rooms/${code}/messages`, { method: 'POST', body })).json();
+
+describe('worker routes', () => {
+  it('room pages need an open room', async () => {
+    const { code } = await devRoom();
+    const res = await call(`/r/${code}`);
+    expect(res.status).toBe(200);
+    expect(await res.text()).toContain('/shell/shell.js');
+    expect(res.headers.get('X-Frame-Options')).toBe('SAMEORIGIN');
+    expect(res.headers.get('Cache-Control')).toBe('no-store');
+
+    const missing = await call('/r/zzzzzzzzzz');
+    expect(missing.status).toBe(404);
+    expect(await missing.text()).toContain('找不到這個房間');
+    expect((await call('/r/not-a-code')).status).toBe(404);
+  });
+
+  it('websocket upgrades check the origin', async () => {
+    const { code } = await devRoom();
+    expect((await call(`/ws/${code}`)).status).toBe(426);
+    const upgrade = { Upgrade: 'websocket' };
+    expect((await call(`/ws/${code}`, { headers: { ...upgrade, Origin: 'https://evil.example' } })).status).toBe(403);
+    expect((await call(`/ws/zzzzzzzzzz`, { headers: { ...upgrade, Origin: ORIGIN } })).status).toBe(404);
+
+    const res = await call(`/ws/${code}`, { headers: { ...upgrade, Origin: ORIGIN } });
+    expect(res.status).toBe(101);
+    const ws = res.webSocket;
+    const snapshot = new Promise((resolve) => {
+      ws.addEventListener('message', (event) => resolve(JSON.parse(event.data)));
+    });
+    ws.accept();
+    ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
+    expect((await snapshot).type).toBe('snapshot');
+    ws.close(1000, 'done');
+  });
+
+  it('festival images need an unlocked item', async () => {
+    const { code } = await devRoom({ guildId: 'g-img', channelId: 'c-img' });
+    const path = `/festivals/img/FE-A-002.webp?room=${code}`;
+    expect((await call(path)).status).toBe(404);
+
+    // The host switches to festivals, then someone names the band.
+    const stub = env.ROOM.getByName(roomName('g-img', 'c-img'));
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await call(path)).status).toBe(404);
+    const result = await devMessage(code, { name: 'Alice', content: '春天吶喊' });
+    expect(result.statuses).toEqual(['correct']);
+
+    const res = await call(path);
+    expect(res.status).toBe(200);
+    expect(res.headers.get('Content-Type')).toBe('image/webp');
+    expect(res.headers.get('Cache-Control')).toBe('private, max-age=3600');
+
+    expect((await call('/festivals/img/FE-A-002.webp')).status).toBe(404);
+    expect((await call(`/festivals/img/FE-A-003.webp?room=${code}`)).status).toBe(404);
+    expect((await call(`/festivals/img/bad%2Fid.webp?room=${code}`)).status).toBe(404);
+    expect((await call(`/festivals/img/FE-A-002.webp?room=zzzzzzzzzz`)).status).toBe(404);
+  });
+
+  it('dev routes exist only in dev mode', async () => {
+    expect((await call('/dev/rooms', { method: 'POST', body: {}, vars: { DEV_MODE: '' } })).status).toBe(404);
+    const res = await call('/dev/rooms', { method: 'POST', body: {}, vars: { DEV_MODE: '1' } });
+    expect(res.status).toBe(200);
+    const { code, viewerUrl, hostUrl } = await res.json();
+    expect(code).toMatch(CODE);
+    expect(viewerUrl).toBe(`${ORIGIN}/r/${code}`);
+    expect(hostUrl).toMatch(new RegExp(`^${viewerUrl}#host=[A-Za-z0-9_-]{43}$`));
+
+    expect((await call('/dev/rooms')).status).toBe(404);
+    expect((await call('/dev/other', { method: 'POST', body: {} })).status).toBe(404);
+    expect((await call(`/dev/rooms/${code}/messages`, { method: 'POST', body: { content: 'x' }, vars: { DEV_MODE: '' } })).status).toBe(404);
+  });
+
+  it('dev messages reach the room', async () => {
+    const { code } = await devRoom({ guildId: 'g-dev-msg', channelId: 'c-dev-msg' });
+    const result = await devMessage(code, { authorId: 'u1', name: 'Alice', content: '政大', messageId: 'm1' });
+    expect(result).toEqual({ statuses: ['correct'], ignored: null });
+
+    const log = await (await call(`/dev/rooms/${code}/discord`)).json();
+    expect(log.filter((entry) => entry.method === 'addReaction')).toHaveLength(1);
+    expect((await call('/dev/rooms/zzzzzzzzzz/discord')).status).toBe(404);
+  });
+});

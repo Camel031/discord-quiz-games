@@ -1,5 +1,9 @@
-import { exports } from 'cloudflare:workers';
-import { expect, test } from 'vitest';
+import { env, exports } from 'cloudflare:workers';
+import { beforeAll, expect, test } from 'vitest';
+import { applySchema } from './helpers.js';
+
+// Room routes look the code up in D1.
+beforeAll(() => applySchema(env.DB));
 
 const get = (path) => exports.default.fetch('http://example.com' + path);
 

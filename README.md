@@ -401,3 +401,19 @@ Set-Content -Path .dev.vars -Value 'DEV_MODE=1'
 - Windows 上多個 dev server 可以同時綁同一個 port，curl 可能打到別人的伺服器；用冷門的 `--port` 與 `--inspector-port`，並確認 `Get-NetTCPConnection -LocalPort <port>` 的程序是自己的。
 
 靜態檔來自 `games/`。`games/.assetsignore` 讓 `answers.json` 不會被當成靜態檔送出，`games/_headers` 對所有路徑加 `X-Frame-Options` 與 `frame-ancestors`；Worker 自己回應的內容由 `worker/index.js` 補同樣的標頭。
+
+### 開發用的假 Discord 輸入
+
+`.dev.vars` 有 `DEV_MODE=1` 時，Worker 多出三條 `/dev/` 路徑，用來不經 Discord 試房間；沒設時這些路徑都回 404。Discord REST 呼叫在沒有 `DISCORD_TOKEN` 時只記在記錄器裡，不會送出。
+
+- `POST /dev/rooms`：建立房間，body 可帶 `guildId`、`channelId`、`game`，回 `{ code, viewerUrl, hostUrl }`。
+- `POST /dev/rooms/<code>/messages`：以 `{ authorId, name, content, messageId }` 送一則聊天訊息，回 `{ statuses, ignored }`。
+- `GET /dev/rooms/<code>/discord`：列出這個房間原本會送給 Discord 的 reaction 與訊息。
+
+`tools/cf_replay.mjs` 把上面的流程包起來（先啟動 `npx wrangler dev`，另開一個終端機）：
+
+```powershell
+node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [--delay 1000] "政大:Alice" "清大:Bob"
+```
+
+它建立房間、印出觀眾與主持人網址，按 Enter 後每隔 `--delay` 毫秒送一則，並印出每則的結果（`statuses=correct` 等）。格式比照 `tools/dev_server.py --replay`。
