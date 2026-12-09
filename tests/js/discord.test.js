@@ -1,0 +1,123 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  API_BASE,
+  USER_AGENT,
+  createDiscordClient,
+  createRecorder,
+  devRecorder,
+  getDiscord,
+} from '../../worker/discord.js';
+
+function fakeFetch(response) {
+  const requests = [];
+  const impl = async (url, init) => {
+    requests.push({ url, init });
+    return response;
+  };
+  return { impl, requests };
+}
+
+function jsonResponse(status, body, headers = {}) {
+  return new Response(JSON.stringify(body), { status, headers });
+}
+
+test('addReaction PUTs the encoded emoji with bot auth and user agent', async () => {
+  const f = fakeFetch(new Response(null, { status: 204 }));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  const result = await client.addReaction('1', '2', '✅');
+  assert.equal(result.ok, true);
+  assert.equal(f.requests[0].url, `${API_BASE}/channels/1/messages/2/reactions/%E2%9C%85/@me`);
+  assert.equal(f.requests[0].init.method, 'PUT');
+  assert.equal(f.requests[0].init.headers.Authorization, 'Bot t');
+  assert.equal(f.requests[0].init.headers['User-Agent'], USER_AGENT);
+});
+
+test('postMessage disables all mentions', async () => {
+  const f = fakeFetch(jsonResponse(200, { id: '9' }));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  const result = await client.postMessage('1', 'hi @everyone');
+  assert.deepEqual(result, { ok: true, data: { id: '9' } });
+  assert.equal(f.requests[0].url, `${API_BASE}/channels/1/messages`);
+  assert.equal(f.requests[0].init.method, 'POST');
+  const body = JSON.parse(f.requests[0].init.body);
+  assert.equal(body.content, 'hi @everyone');
+  assert.deepEqual(body.allowed_mentions, { parse: [] });
+});
+
+test('editOriginal and followUp use the webhook routes', async () => {
+  const f = fakeFetch(jsonResponse(200, {}));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  await client.editOriginal('tok', { content: 'a' });
+  await client.followUp('tok', { content: 'b' });
+  assert.equal(f.requests[0].url, `${API_BASE}/webhooks/app/tok/messages/@original`);
+  assert.equal(f.requests[0].init.method, 'PATCH');
+  assert.equal(f.requests[1].url, `${API_BASE}/webhooks/app/tok`);
+  assert.equal(f.requests[1].init.method, 'POST');
+  assert.deepEqual(JSON.parse(f.requests[1].init.body).allowed_mentions, { parse: [] });
+});
+
+test('getGatewayBot GETs the gateway info', async () => {
+  const f = fakeFetch(jsonResponse(200, { url: 'wss://x' }));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  const result = await client.getGatewayBot();
+  assert.deepEqual(result, { ok: true, data: { url: 'wss://x' } });
+  assert.equal(f.requests[0].url, `${API_BASE}/gateway/bot`);
+  assert.equal(f.requests[0].init.method, 'GET');
+});
+
+test('429 with rate limit headers gives retryAfterMs', async () => {
+  const f = fakeFetch(
+    new Response('{}', { status: 429, headers: { 'Retry-After': '1.5', 'X-RateLimit-Bucket': 'b' } }),
+  );
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  const result = await client.addReaction('1', '2', 'x');
+  assert.deepEqual(result, { ok: false, status: 429, retryAfterMs: 1500 });
+});
+
+test('429 without rate limit headers is blocked', async () => {
+  const f = fakeFetch(new Response('{}', { status: 429, headers: { 'Retry-After': '5' } }));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  const result = await client.addReaction('1', '2', 'x');
+  assert.equal(result.ok, false);
+  assert.equal(result.status, 429);
+  assert.equal(result.blocked, true);
+});
+
+test('other failures log status and path but never the token', async () => {
+  const f = fakeFetch(new Response('{}', { status: 403 }));
+  const client = createDiscordClient({ token: 'sekrit', appId: 'app', fetchImpl: f.impl });
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a.join(' '));
+  let result;
+  try {
+    result = await client.postMessage('1', 'x');
+  } finally {
+    console.error = orig;
+  }
+  assert.deepEqual(result, { ok: false, status: 403 });
+  assert.equal(logged.length, 1);
+  assert.match(logged[0], /403/);
+  assert.match(logged[0], /channels\/1\/messages/);
+  assert.ok(!logged[0].includes('sekrit'));
+});
+
+test('recorder keeps calls as method and args', async () => {
+  const r = createRecorder();
+  const res = await r.postMessage('1', 'hello');
+  assert.deepEqual(res, { ok: true, data: {} });
+  await r.addReaction('1', '2', 'x');
+  assert.deepEqual(r.calls, [
+    { method: 'postMessage', args: ['1', 'hello'] },
+    { method: 'addReaction', args: ['1', '2', 'x'] },
+  ]);
+  r.clear();
+  assert.equal(r.calls.length, 0);
+});
+
+test('getDiscord returns the dev recorder without a token', () => {
+  assert.equal(getDiscord({ DISCORD_TOKEN: '' }), devRecorder);
+  assert.equal(getDiscord({}), devRecorder);
+  assert.notEqual(getDiscord({ DISCORD_TOKEN: 't', DISCORD_APP_ID: 'a' }), devRecorder);
+});
