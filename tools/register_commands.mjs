@@ -1,9 +1,9 @@
 // Register the slash commands in one test guild.
 // Usage: node tools/register_commands.mjs
 // Reads DISCORD_APP_ID, DISCORD_TOKEN and DISCORD_GUILD_ID from .dev.vars at the repository root.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { COMMANDS } from '../worker/commands.js';
 import { API_BASE, USER_AGENT } from '../worker/discord.js';
 
@@ -67,13 +67,28 @@ export async function run({ devVarsPath = DEFAULT_DEV_VARS, fetchImpl = fetch, o
     return 1;
   }
   if (!res.ok) {
-    err(`Discord returned HTTP ${res.status}`);
+    const body = (await res.text().catch(() => '')).slice(0, 500);
+    err(`Discord returned HTTP ${res.status}${body ? `: ${body}` : ''}`);
     return 1;
   }
   out(`Registered ${COMMANDS.length} commands: ${COMMANDS.map((c) => c.name).join(', ')}`);
   return 0;
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// True when metaUrl is the module Node started as the entry point. Node sets
+// import.meta.url from the realpath of the main module, so argv[1] must be
+// realpathed too (symlinks, junctions); Windows paths compare case-insensitively.
+export function isMainModule(metaUrl, argv1) {
+  if (!argv1) return false;
+  let mainUrl;
+  try {
+    mainUrl = pathToFileURL(realpathSync(resolve(argv1))).href;
+  } catch {
+    return false;
+  }
+  return process.platform === 'win32' ? mainUrl.toLowerCase() === metaUrl.toLowerCase() : mainUrl === metaUrl;
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   process.exitCode = await run();
 }

@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { COMMANDS } from '../../worker/commands.js';
 import { API_BASE, USER_AGENT } from '../../worker/discord.js';
-import { buildRegisterRequest, parseDevVars, run } from '../../tools/register_commands.mjs';
+import { buildRegisterRequest, isMainModule, parseDevVars, run } from '../../tools/register_commands.mjs';
 
 test('parseDevVars reads KEY=VALUE lines and skips blanks and comments', () => {
   const text = '# comment\n\nDEV_MODE=1\n  # indented comment\nDISCORD_APP_ID=123\n';
@@ -72,13 +73,56 @@ test('run prints only command names on success', async () => {
   assert.doesNotMatch(printed, /secret-token/);
 });
 
-test('run prints the HTTP status but not the token on failure', async () => {
+test('run prints the HTTP status and a truncated body but not the token on failure', async () => {
   const devVarsPath = scratchVars('DISCORD_APP_ID=1\nDISCORD_TOKEN=secret-token\nDISCORD_GUILD_ID=3\n');
   const io = capture();
-  const fetchImpl = async () => new Response('{"message":"401: Unauthorized"}', { status: 401 });
+  const fetchImpl = async () => new Response(`{"message":"401: Unauthorized"}${'x'.repeat(2000)}`, { status: 401 });
   const code = await run({ devVarsPath, fetchImpl, ...io });
   assert.equal(code, 1);
   const printed = io.lines.err.join('\n');
   assert.match(printed, /401/);
+  assert.match(printed, /Unauthorized/);
+  assert.ok(printed.length < 600, `body not truncated (${printed.length})`);
   assert.doesNotMatch(printed, /secret-token/);
+});
+
+test('run reports a thrown fetch as Request failed without the token', async () => {
+  const devVarsPath = scratchVars('DISCORD_APP_ID=1\nDISCORD_TOKEN=secret-token\nDISCORD_GUILD_ID=3\n');
+  const io = capture();
+  const code = await run({ devVarsPath, fetchImpl: async () => { throw new Error('boom'); }, ...io });
+  assert.equal(code, 1);
+  const printed = io.lines.err.join('\n');
+  assert.match(printed, /Request failed: boom/);
+  assert.doesNotMatch(printed, /secret-token/);
+});
+
+test('isMainModule matches the entry script through a symlink and rejects other modules', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'ismain-'));
+  const real = join(dir, 'real.mjs');
+  writeFileSync(real, '');
+  const link = join(dir, 'link.mjs');
+  try {
+    symlinkSync(real, link);
+  } catch {
+    t.skip('cannot create symlinks here');
+    return;
+  }
+  const realUrl = pathToFileURL(realpathSync(real)).href;
+  assert.equal(isMainModule(realUrl, real), true);
+  assert.equal(isMainModule(realUrl, link), true);
+  assert.equal(isMainModule(realUrl, join(dir, 'other.mjs')), false);
+  assert.equal(isMainModule(realUrl, undefined), false);
+});
+
+test('isMainModule ignores drive-letter case on Windows', { skip: process.platform !== 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ismain-'));
+  const file = join(dir, 'a.mjs');
+  writeFileSync(file, '');
+  const flipped = file[0] === file[0].toLowerCase() ? file[0].toUpperCase() + file.slice(1) : file[0].toLowerCase() + file.slice(1);
+  assert.equal(isMainModule(pathToFileURL(realpathSync(file)).href, flipped), true);
+});
+
+test('importing the module from a test does not run it', () => {
+  const toolUrl = new URL('../../tools/register_commands.mjs', import.meta.url).href;
+  assert.equal(isMainModule(toolUrl, process.argv[1]), false);
 });

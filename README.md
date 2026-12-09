@@ -485,7 +485,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 
    它會印出一個 `https://<隨機名稱>.trycloudflare.com` 的網址。每次重新啟動 tunnel，網址都會換。
 6. 在 Developer Portal 的 General Information 頁，把上面的網址加上 `/interactions` 填進 Interactions Endpoint URL 並存檔。存檔時 Discord 會送一個 PING 與一個簽章錯誤的請求，Worker 要正確回應才存得下來；失敗的話先確認 `wrangler dev` 與 tunnel 都在跑，且 `DISCORD_PUBLIC_KEY` 沒貼錯。
-7. 註冊指令（`W:\home\camel0311\code\Game` 底下，PowerShell）：
+7. 註冊指令，在 repo 根目錄執行 `node tools/register_commands.mjs`（PowerShell）：
 
    ```powershell
    node tools/register_commands.mjs
