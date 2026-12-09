@@ -494,3 +494,14 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
    工具從 repo 根目錄的 `.dev.vars` 讀 `DISCORD_APP_ID`、`DISCORD_TOKEN`、`DISCORD_GUILD_ID`，不論目前的工作目錄在哪。`.dev.vars` 裡缺任何一個，就印出缺的名稱並以 1 結束。成功時只印出註冊的指令名稱，失敗時只印出 HTTP status，都不印 token。指令註冊在這個測試伺服器（guild）底下，所以立刻生效。
 
 `.dev.vars` 的寫法：一行一個 `KEY=VALUE`，空行與 `#` 開頭的行會被忽略，沒有 `=` 的行也會被略過；以第一個 `=` 分隔，值裡面可以再有 `=`；值照原樣保留，引號不會被去掉，所以不要加引號。
+
+## 部署測試環境
+
+把公開版部署到 Cloudflare 的測試環境，並觀察 Gateway 連線的穩定度。完整步驟與觀察紀錄表在 [docs/2026-12-09-public-phase2-checklist.md](docs/2026-12-09-public-phase2-checklist.md)；這裡只說明流程與要注意的地方。
+
+- 指令都在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。部署、登入、建立 D1、設定 secret 都由擁有者執行或在場時執行。
+- 先登入並建立資料庫：`npx wrangler login`、`npx wrangler d1 create quiz-rooms`，把輸出的 `database_id` 填進 `wrangler.jsonc`，再 `npx wrangler d1 migrations apply quiz-rooms --remote`。
+- 設定三個 secret：`npx wrangler secret put DISCORD_TOKEN`、`DISCORD_PUBLIC_KEY`、`DISCORD_APP_ID`。值在提示出現後自己貼，不要放在指令列或對話。不設 `DEV_MODE`，所以部署環境沒有 `/dev/*` 路徑。
+- `npx wrangler deploy` 之後，把 `https://discord-quiz-games.<子網域>.workers.dev/interactions` 填進測試 application 的 Interactions Endpoint URL，再執行 `node tools/register_commands.mjs`。
+- 部署後確認 `/dev/rooms` 與 `/universities/answers.json` 都回 404，再在測試伺服器試玩一場。
+- Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log。Gateway 每 15 秒印一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`，斷線時印 `{"gateway":<shard>,"closed":<code>,"next":"resume"|"identify","delayMs":N}`，不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
