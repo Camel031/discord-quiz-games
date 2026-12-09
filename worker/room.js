@@ -235,6 +235,7 @@ export class RoomDO extends DurableObject {
     // Before any state change: if the Gateway cannot take the channel, open throws and nothing is left behind.
     await this.#gatewayCall(guildId, 'register', guildId, channelId);
     if (this.room !== null) throw new Error('room is already open');
+    if (this.ending !== null || this.#isHalfEnded()) throw new Error('room is still ending');
     if (this.meta !== null) {
       // The last room in this channel ended: start over (deleteAll also drops the alarm).
       await this.ctx.storage.deleteAll();

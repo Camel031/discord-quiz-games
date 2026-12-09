@@ -31,11 +31,17 @@ export class GatewayDO extends DurableObject {
     this.ws = null; // the current outbound socket
     this.stopped = null; // close code that ended reconnecting, until this object is evicted
     this.counts = { received: 0, forwarded: 0, dropped: 0 };
+    this.openedAt = 0; // when the current socket was opened
+    this.random = Math.random; // tests make the reconnect jitter exact
   }
 
   /** Overridden by tests with a fake socket. */
   openSocket(url) {
     return new WebSocket(url);
+  }
+
+  #log(event, extra = {}) {
+    console.log(JSON.stringify({ gateway: this.shard, event, ...extra }));
   }
 
   #hasToken() {
@@ -83,6 +89,8 @@ export class GatewayDO extends DurableObject {
   // Open a socket; the handshake continues when Hello arrives.
   #connect() {
     this.session = { ...this.session, heartbeatMs: null, nextBeatAt: null, awaitingAck: false };
+    this.openedAt = Date.now();
+    this.#log('connect', { mode: this.session.sessionId ? 'resume' : 'identify' });
     let ws;
     try {
       ws = this.openSocket(connectUrl(this.session));
@@ -124,7 +132,7 @@ export class GatewayDO extends DurableObject {
       console.error(`[gateway] closed with ${code}; not reconnecting`);
       return;
     }
-    console.log(JSON.stringify({ gateway: this.shard, closed: code, next, delayMs }));
+    console.log(JSON.stringify({ gateway: this.shard, event: 'close', closed: code, next, delayMs }));
     this.#background(this.ctx.storage.setAlarm(Date.now() + delayMs));
   }
 
@@ -149,7 +157,7 @@ export class GatewayDO extends DurableObject {
         token: this.env.DISCORD_TOKEN,
         shard: this.shard ?? 0,
         shardCount: Number(this.env.GATEWAY_SHARDS),
-        random: Math.random,
+        random: this.random,
       });
     } catch (err) {
       console.error(`[gateway] handling op ${payload?.op} failed`, err);
@@ -157,20 +165,32 @@ export class GatewayDO extends DurableObject {
     }
     this.session = result.session;
     if (payload.op === 10) this.#background(this.#scheduleCheck(Date.now()));
-    this.#apply(result.actions);
+    if (payload.op === 0 && payload.t === 'READY') this.#log('ready');
+    if (payload.op === 0 && payload.t === 'RESUMED') this.#log('resumed');
+    this.#apply(result.actions, payload.op === 7 ? 'op7' : 'op9');
   }
 
-  #apply(actions) {
+  #apply(actions, reason) {
     for (const action of actions) {
       if (action.type === 'send') this.#send(action.payload);
       else if (action.type === 'save') this.#saveSession();
       else if (action.type === 'dispatch') this.#dispatch(action.d);
       else if (action.type === 'reconnect') {
-        this.#closeCurrent(ZOMBIE_CLOSE_CODE, 'reconnecting');
-        this.#saveSession();
-        this.#connect();
+        this.#reconnect(reason, action.resume);
         return; // the actions after a reconnect belong to the old socket
       }
+    }
+  }
+
+  // Resuming reconnects at once; a fresh Identify waits 1 to 5 seconds (Discord's advice) for the alarm.
+  #reconnect(reason, resume) {
+    this.#log('reconnect', { reason, resume });
+    this.#closeCurrent(ZOMBIE_CLOSE_CODE, 'reconnecting');
+    this.#saveSession();
+    if (resume) {
+      this.#connect();
+    } else {
+      this.#background(this.ctx.storage.setAlarm(Date.now() + 1000 + this.random() * 4000));
     }
   }
 
@@ -210,14 +230,18 @@ export class GatewayDO extends DurableObject {
     const now = Date.now();
     if (this.ws === null) {
       this.#connect();
+    } else if (this.session.heartbeatMs === null && now - this.openedAt > 2 * GATEWAY_CHECK_MS) {
+      // No Hello arrived: the socket is stuck, so replace it (resume when a session exists).
+      this.#reconnect('hello-timeout', this.session.sessionId !== null);
     } else {
       const result = heartbeatAction(this.session, now);
       this.session = result.session;
-      this.#apply(result.actions);
+      this.#apply(result.actions, 'zombie');
     }
     if (this.session.sessionId !== null) this.#saveSession();
     console.log(JSON.stringify({ gateway: this.shard, ...this.counts }));
     this.counts = { received: 0, forwarded: 0, dropped: 0 };
-    await this.#scheduleCheck(now);
+    // With no socket, a delayed reconnect alarm is already set and must stay.
+    if (this.ws !== null) await this.#scheduleCheck(now);
   }
 }

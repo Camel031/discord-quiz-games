@@ -2,6 +2,7 @@ import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { GATEWAY_URL, INTENTS } from '../../worker/gatewaycore.js';
+import { GATEWAY_CHECK_MS } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { applySchema } from './helpers.js';
 
@@ -101,6 +102,10 @@ describe('gateway durable object', () => {
     await stub.register(guildId, channelId);
     await hello(stub, sockets[0]);
     await ready(stub, sockets[0]);
+    // Keep the heartbeat alarm out of the wait below.
+    await runInDurableObject(stub, (instance) => {
+      instance.session = { ...instance.session, nextBeatAt: Date.now() + 3_600_000 };
+    });
     const message = (id, channel_id, content) => ({
       op: 0,
       t: 'MESSAGE_CREATE',
@@ -160,8 +165,88 @@ describe('gateway durable object', () => {
     await runDurableObjectAlarm(stub);
     expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([4900]);
     expect(sockets).toHaveLength(2);
-    // The old socket's own close event must not start a second reconnect.
+    // The old socket's own close event must not drop the new socket or start another reconnect.
     await runInDurableObject(stub, () => sockets[0].emit('close', { code: 4900 }));
+    expect((await stub.status()).connected).toBe(true);
+    await beatIsDue(stub);
+    await runDurableObjectAlarm(stub);
     expect(sockets).toHaveLength(2);
+    expect(sockets[1].closeCalls).toEqual([]);
+  });
+
+  it('a socket that never gets Hello is replaced', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-no-hello');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000006', '2000000000000000007');
+    await runInDurableObject(stub, (instance) => {
+      instance.openedAt = Date.now() - 2 * GATEWAY_CHECK_MS - 1;
+    });
+    await runDurableObjectAlarm(stub);
+    expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([4900]);
+    // No session yet, so this is a fresh Identify and waits for the jittered alarm.
+    expect(sockets).toHaveLength(1);
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toBe(GATEWAY_URL);
+  });
+
+  it('an invalid session waits before it identifies again', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-op9');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.random = () => 0.5;
+    });
+    await stub.register('1000000000000000007', '2000000000000000008');
+    await hello(stub, sockets[0]);
+    await ready(stub, sockets[0]);
+    const before = Date.now();
+    await receive(stub, sockets[0], { op: 9, d: false });
+    expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([4900]);
+    expect(sockets).toHaveLength(1);
+    const alarmAt = await runInDurableObject(stub, (instance, state) => state.storage.getAlarm());
+    expect(alarmAt - before).toBeGreaterThanOrEqual(3000);
+    expect(alarmAt - before).toBeLessThan(3500);
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toBe(GATEWAY_URL);
+  });
+});
+
+describe('room to gateway wiring', () => {
+  /** A Room DO whose env has a token and a recording GATEWAY namespace. */
+  async function wiredRoom(name, registerError = null) {
+    const guildId = '1000000000000000010';
+    const channelId = name;
+    const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId: 'host-1', now: Date.now() });
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    const calls = [];
+    await runInDurableObject(stub, (instance) => {
+      const GATEWAY = {
+        getByName: (gatewayName) => ({
+          register: async (g, c) => {
+            calls.push([gatewayName, 'register', g, c]);
+            if (registerError) throw registerError;
+          },
+          unregister: async (g, c) => calls.push([gatewayName, 'unregister', g, c]),
+        }),
+      };
+      instance.env = Object.create(instance.env, { DISCORD_TOKEN: { value: 'test-token' }, GATEWAY: { value: GATEWAY } });
+    });
+    const open = () => stub.open({ code, guildId, channelId, hostUserId: 'host-1', game: 'universities', now: Date.now() });
+    return { stub, calls, guildId, channelId, open };
+  }
+
+  it('open registers the channel with its shard', async () => {
+    const { stub, calls, guildId, channelId, open } = await wiredRoom('2000000000000000010');
+    await open();
+    expect(calls).toEqual([['gateway:0', 'register', guildId, channelId]]);
+    expect((await stub.info()).open).toBe(true);
+  });
+
+  it('open fails and leaves nothing behind when the gateway refuses', async () => {
+    const { stub, open } = await wiredRoom('2000000000000000011', new Error('gateway down'));
+    const error = await open().then(() => null, (err) => err);
+    expect(error?.message).toMatch(/gateway down/);
+    expect((await stub.info()).open).toBe(false);
   });
 });
