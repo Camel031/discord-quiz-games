@@ -116,10 +116,26 @@ test('recorder keeps calls as method and args', async () => {
   assert.equal(r.calls.length, 0);
 });
 
-test('getDiscord returns the dev recorder without a token', () => {
-  assert.equal(getDiscord({ DISCORD_TOKEN: '' }), devRecorder);
-  assert.equal(getDiscord({}), devRecorder);
+// Runs before any other test reaches the missing-token path: the error is logged once per isolate.
+test('outside dev mode a missing token is reported once and no call is kept', async (t) => {
+  const errors = t.mock.method(console, 'error', () => {});
+  const kept = devRecorder.calls.length;
+  const client = getDiscord({ DISCORD_TOKEN: '' });
+  assert.notEqual(client, devRecorder);
+  assert.deepEqual(await client.postMessage('1', 'x'), { ok: false, status: 0 });
+  assert.deepEqual(await client.addReaction('1', '2', 'x'), { ok: false, status: 0 });
+  await getDiscord({}).editOriginal('tok', { content: 'x' });
+  await getDiscord({ DEV_MODE: '0' }).followUp('tok', { content: 'x' });
+  assert.equal(devRecorder.calls.length, kept);
+  assert.equal(errors.mock.callCount(), 1);
+  assert.match(errors.mock.calls[0].arguments.join(' '), /DISCORD_TOKEN is missing/);
+});
+
+test('getDiscord returns the dev recorder in dev mode without a token', () => {
+  assert.equal(getDiscord({ DISCORD_TOKEN: '', DEV_MODE: '1' }), devRecorder);
+  assert.equal(getDiscord({ DEV_MODE: '1' }), devRecorder);
   assert.notEqual(getDiscord({ DISCORD_TOKEN: 't', DISCORD_APP_ID: 'a' }), devRecorder);
+  assert.notEqual(getDiscord({ DISCORD_TOKEN: 't', DISCORD_APP_ID: 'a', DEV_MODE: '1' }), devRecorder);
 });
 
 test('webhook failures never log the interaction token', async () => {

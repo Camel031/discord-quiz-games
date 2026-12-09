@@ -1,5 +1,5 @@
 import { handleInteraction } from './interactions.js';
-import { findOpenRoom, openRoom, roomName } from './registry.js';
+import { closeRoom, findOpenRoom, openRoom, roomName } from './registry.js';
 
 export { RoomDO } from './room.js';
 export { GatewayDO } from './gateway.js';
@@ -89,7 +89,10 @@ async function festivalImage(request, env, id) {
   return res;
 }
 
-// Fake Discord input for local development; only reachable when DEV_MODE is '1'.
+// Fake Discord input for local development: only with DEV_MODE '1' and no Discord token, so a
+// tunnel to a Worker that holds the real bot token never exposes these routes.
+const devRoutesOn = (env) => env.DEV_MODE === '1' && !env.DISCORD_TOKEN;
+
 async function devRoutes(request, env) {
   const { pathname, origin } = new URL(request.url);
   const { method } = request;
@@ -101,9 +104,17 @@ async function devRoutes(request, env) {
     const opened = await openRoom(env.DB, { guildId, channelId, hostUserId, now });
     if (!opened.code) return json(opened, 409);
     const { code } = opened;
-    const { hostSecret } = await env.ROOM.getByName(roomName(guildId, channelId)).open({
-      code, guildId, channelId, hostUserId, game, now,
-    });
+    let hostSecret;
+    try {
+      ({ hostSecret } = await env.ROOM.getByName(roomName(guildId, channelId)).open({
+        code, guildId, channelId, hostUserId, game, now,
+      }));
+    } catch (err) {
+      // No room stands behind the D1 row, so free the channel before answering (as /start does).
+      console.error(`[dev] opening room ${code} failed: ${err?.message ?? err}`);
+      await closeRoom(env.DB, code, Date.now());
+      return json({ error: 'the room could not be opened' }, 500);
+    }
     const viewerUrl = `${origin}/r/${code}`;
     return json({ code, viewerUrl, hostUrl: `${viewerUrl}#host=${hostSecret}` });
   }
@@ -135,7 +146,7 @@ async function route(request, env, ctx) {
   if (pathname === '/interactions') {
     return request.method === 'POST' ? handleInteraction(request, env, ctx) : new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  if (/^\/dev\//.test(pathname) && env.DEV_MODE === '1') return devRoutes(request, env);
+  if (/^\/dev\//.test(pathname) && devRoutesOn(env)) return devRoutes(request, env);
   if (WORKER_FIRST.some((re) => re.test(pathname))) return notFound();
   return env.ASSETS.fetch(request);
 }

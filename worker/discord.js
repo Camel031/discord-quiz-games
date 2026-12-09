@@ -85,9 +85,18 @@ export function createRecorder() {
 
 export const devRecorder = createRecorder();
 
+// Outside dev mode without a token nothing can be sent: every call fails at once and nothing is kept.
+const missingTokenClient = Object.fromEntries(METHODS.map((method) => [method, async () => ({ ok: false, status: 0 })]));
+let reportedMissingToken = false; // once per isolate
+
 export function getDiscord(env) {
   if (typeof env?.DISCORD_TOKEN === 'string' && env.DISCORD_TOKEN !== '') {
     return createDiscordClient({ token: env.DISCORD_TOKEN, appId: env.DISCORD_APP_ID });
   }
-  return devRecorder;
+  if (env?.DEV_MODE === '1') return devRecorder;
+  if (!reportedMissingToken) {
+    reportedMissingToken = true;
+    console.error('[discord] DISCORD_TOKEN is missing, so no Discord call is sent; set it with wrangler secret put');
+  }
+  return missingTokenClient;
 }

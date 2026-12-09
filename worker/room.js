@@ -170,11 +170,12 @@ export class RoomDO extends DurableObject {
     const discord = getDiscord(this.env);
     for (const [i, item] of ready.entries()) {
       const res = await discord.addReaction(item.channelId, item.messageId, REACTIONS[item.status]);
+      const blocked = res.blocked || res.status === 403;
       // Any other failure (logged by the client) drops only this reaction.
-      if (res.ok || (!res.blocked && res.retryAfterMs === undefined)) continue;
+      if (res.ok || (!blocked && res.retryAfterMs === undefined)) continue;
       if (!this.#isOpen()) return;
       const at = Date.now();
-      if (res.blocked) {
+      if (blocked) {
         blockFor(this.reactions, at, REACTION_BLOCK_MS);
       } else {
         // Put this reaction and the ones not tried yet back in front, in order.

@@ -115,6 +115,30 @@ describe('worker routes', () => {
     expect((await call(`/dev/rooms/${code}/messages`, { method: 'POST', body: { content: 'x' }, vars: { DEV_MODE: '' } })).status).toBe(404);
   });
 
+  it('dev routes switch off while a Discord token is set, even in dev mode', async () => {
+    const { code } = await devRoom({ guildId: 'g-dev-token', channelId: 'c-dev-token' });
+    // Not a real token: with one set, the routes must answer 404 before doing anything.
+    const vars = { DEV_MODE: '1', DISCORD_TOKEN: 'not-a-real-token' };
+    expect((await call('/dev/rooms', { method: 'POST', body: {}, vars })).status).toBe(404);
+    expect((await call(`/dev/rooms/${code}/messages`, { method: 'POST', body: { content: 'x' }, vars })).status).toBe(404);
+    expect((await call(`/dev/rooms/${code}/discord`, { vars })).status).toBe(404);
+  });
+
+  it('a dev room whose open fails frees the channel and answers 500', async () => {
+    const guildId = 'g-dev-fail';
+    const channelId = 'c-dev-fail';
+    // A room already open on the Durable Object makes the open call inside POST /dev/rooms throw.
+    await env.ROOM.getByName(roomName(guildId, channelId)).open({
+      code: 'yyyyyyyyyy', guildId, channelId, hostUserId: 'x', game: 'universities', now: Date.now(),
+    });
+    const res = await call('/dev/rooms', { method: 'POST', body: { guildId, channelId } });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'the room could not be opened' });
+    const { results } = await env.DB.prepare('SELECT ended_at FROM rooms WHERE guild_id = ?').bind(guildId).all();
+    expect(results).toHaveLength(1);
+    expect(results[0].ended_at).not.toBeNull();
+  });
+
   it('dev messages reach the room', async () => {
     const { code } = await devRoom({ guildId: 'g-dev-msg', channelId: 'c-dev-msg' });
     const result = await devMessage(code, { authorId: 'u1', name: 'Alice', content: '政大', messageId: 'm1' });

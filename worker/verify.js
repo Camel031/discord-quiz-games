@@ -11,7 +11,17 @@ function hexToBytes(hex) {
   return bytes;
 }
 
+const PUBLIC_KEY = /^[0-9a-fA-F]{64}$/;
+let reportedBadKey = false; // once per isolate
+
 export async function verifyDiscordRequest({ publicKey, signature, timestamp, body }) {
+  if (typeof publicKey !== 'string' || !PUBLIC_KEY.test(publicKey)) {
+    if (!reportedBadKey) {
+      reportedBadKey = true;
+      console.error('[verify] DISCORD_PUBLIC_KEY is missing or not 64 hex characters, so every interaction gets 401');
+    }
+    return false;
+  }
   const keyBytes = hexToBytes(publicKey);
   const sigBytes = hexToBytes(signature);
   if (!keyBytes || !sigBytes || typeof timestamp !== 'string' || typeof body !== 'string') return false;

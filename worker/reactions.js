@@ -56,7 +56,11 @@ export function retryLater(queue, item, now, retryAfterMs) {
   queue.pausedUntil = now + retryAfterMs;
 }
 
-/** Drop everything and stop sending for ms (the bot lacks the permission to react). */
+/**
+ * Drop everything and stop sending for ms. For a 403 (the bot may not react here) or a 429
+ * without rate-limit headers: retrying would only add to the 401/403/429 count Discord keeps per
+ * IP, and Workers share Cloudflare's IPs.
+ */
 export function blockFor(queue, now, ms) {
   queue.items = [];
   queue.pausedUntil = now + ms;

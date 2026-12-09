@@ -3,7 +3,7 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'c
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
-import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BURST } from '../../worker/limits.js';
+import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BLOCK_MS, REACTION_BURST } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { FINAL_STANDINGS } from '../../worker/texts.js';
@@ -238,6 +238,32 @@ describe('room durable object', () => {
     });
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1', 'm1']);
+  });
+
+  it('a 403 on a reaction stops reacting for a while instead of trying every reaction', async () => {
+    const { stub, channelId, chat } = await openTestRoom('reaction-forbidden');
+    const original = devRecorder.addReaction;
+    devRecorder.addReaction = async (...args) => {
+      devRecorder.calls.push({ method: 'addReaction', args });
+      return { ok: false, status: 403 };
+    };
+    const before = Date.now();
+    try {
+      await chat('m1', '臺大');
+      await chat('m2', '清大');
+      await chat('m3', 'nope');
+    } finally {
+      devRecorder.addReaction = original;
+    }
+    expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1']);
+    const queued = await runInDurableObject(stub, async (instance, state) => ({
+      items: instance.reactions.items.map((item) => item.messageId),
+      pausedUntil: instance.reactions.pausedUntil,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(queued.items).toEqual(['m2', 'm3']);
+    expect(queued.pausedUntil).toBeGreaterThanOrEqual(before + REACTION_BLOCK_MS);
+    expect(queued.alarm).toBe(queued.pausedUntil);
   });
 
   it('final standings are posted once per completed game', async () => {
