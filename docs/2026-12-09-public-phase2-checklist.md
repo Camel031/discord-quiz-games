@@ -141,18 +141,26 @@ npx wrangler secret put DISCORD_APP_ID
 $raw = Get-Content -Raw <存檔路徑>
 $chunks = [regex]::Split($raw, '(?m)^\}\s*$') | Where-Object { $_.Trim() -ne '' }
 $rows = foreach ($c in $chunks) {
-  $ev = ($c + '}') | ConvertFrom-Json
+  $ev = $null
+  try { $ev = ($c + '}') | ConvertFrom-Json -ErrorAction Stop } catch { continue }
   foreach ($l in $ev.logs) {
-    try { $m = $l.message[0] | ConvertFrom-Json } catch { continue }
-    if (-not $m.PSObject.Properties['gateway']) { continue }
-    $t = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$l.timestamp).LocalDateTime
-    [pscustomobject]@{ time = $t; event = $m.event; mode = $m.mode; reason = $m.reason; resume = $m.resume; closed = $m.closed; next = $m.next; received = $m.received; dropped = $m.dropped }
+    $text = [string]$l.message[0]
+    $t = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$l.timestamp).LocalDateTime.ToString('yyyy-MM-dd HH:mm:ss')
+    $m = $null
+    try { $m = $text | ConvertFrom-Json -ErrorAction Stop } catch {}
+    if ($null -ne $m -and $m.PSObject.Properties['gateway']) {
+      [pscustomobject]@{ time = $t; event = $m.event; mode = $m.mode; reason = $m.reason; resume = $m.resume; closed = $m.closed; next = $m.next; received = $m.received; dropped = $m.dropped; text = $null }
+    } elseif ($text.StartsWith('[gateway]')) {
+      [pscustomobject]@{ time = $t; event = 'error'; mode = $null; reason = $null; resume = $null; closed = $null; next = $null; received = $null; dropped = $null; text = $text }
+    }
   }
 }
 $rows | Where-Object { $_.event } | Format-Table -AutoSize
 ```
 
-stats 行沒有 `event` 欄位，所以最後一行的表只列事件行；要看 received 與 dropped 就去掉最後一行的 `Where-Object`。`logs[].timestamp` 的單位（毫秒）wrangler 的原始碼沒有定義型別，上面假設是毫秒；請在工作階段一開始，拿真實檔案的前幾個事件對一次：snippet 跑得出來、時間合理再往下。對不上就改 snippet，不要硬套。
+stats 行沒有 `event` 欄位，預設不列出；要看 received 與 dropped，就把最後一行的 `Where-Object { $_.event }` 刪掉，直接 `$rows | Format-Table -AutoSize`。檔案最後一個物件在 tail 還在跑時可能只寫了一半，snippet 會略過解析失敗的物件，所以最新的一筆可能還沒出現。`[gateway]` 開頭的錯誤行（例如 `[gateway] closed with 4004; not reconnecting`）會以 `event` 為 `error` 的列出現，內容在 `text` 欄；這是需要擁有者動手處理的狀態，看到就要處理。
+
+`logs[].timestamp` 的單位（毫秒）wrangler 的原始碼沒有定義型別，上面假設是毫秒；請在工作階段一開始，拿真實檔案的前幾個事件對一次：snippet 跑得出來、時間合理再往下。對不上就改 snippet，不要硬套。
 
 Worker 實際印出的行（見 `worker/gateway.js`），`gateway` 是 shard 編號：
 
