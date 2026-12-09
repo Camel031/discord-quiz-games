@@ -8,6 +8,7 @@ export { GatewayDO } from './gateway.js';
 const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
 
 const CODE_RE = /^[a-z0-9]{10}$/;
+const ROOM_GONE = 4004; // WebSocket close code: the room ended or does not exist
 const ROOM_PAGE = /^\/r\/([^/]+)$/;
 const ROOM_SOCKET = /^\/ws\/([^/]+)$/;
 const FESTIVAL_IMAGE = /^\/festivals\/img\/([A-Za-z0-9-]+)\.webp$/;
@@ -64,9 +65,16 @@ async function roomSocket(request, env, code) {
   if (request.headers.get('Origin') !== new URL(request.url).origin) {
     return new Response('Forbidden origin', { status: 403 });
   }
-  const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
-  if (!room) return notFound();
-  return roomStub(env, room).fetch(request);
+  if (!CODE_RE.test(code)) return notFound();
+  const room = await findOpenRoom(env.DB, code);
+  if (room) return roomStub(env, room).fetch(request);
+  // A page that missed the ended message would only see an HTTP error as close 1006 and keep
+  // retrying; close 4004, as the Room DO does, tells it the room is gone for good.
+  const pair = new WebSocketPair();
+  const [client, server] = [pair[0], pair[1]];
+  server.accept();
+  server.close(ROOM_GONE, 'room is not open');
+  return new Response(null, { status: 101, webSocket: client });
 }
 
 async function festivalImage(request, env, id) {

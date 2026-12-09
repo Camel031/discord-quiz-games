@@ -1,6 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createRemoteRoom } from '../../games/shared/remoteroom.js';
+
+// The room answers this exact text without waking up (setWebSocketAutoResponse), so the
+// client must send the same bytes.
+const ROOM_PING = readFileSync('worker/room.js', 'utf8').match(/^const PING = '(.+)';$/m)[1];
 
 class FakeWebSocket {
   static instances = [];
@@ -8,12 +13,14 @@ class FakeWebSocket {
   constructor(url) {
     this.url = url;
     this.sent = [];
+    this.raw = [];
     this.readyState = 0;
     this.closedByClient = false;
     FakeWebSocket.instances.push(this);
   }
 
   send(text) {
+    this.raw.push(text);
     this.sent.push(JSON.parse(text));
   }
 
@@ -78,11 +85,19 @@ function setup(options = {}) {
     WebSocketImpl: FakeWebSocket,
     now: () => 9000,
     schedule: (fn, ms) => waits.push({ fn, ms }),
+    random: () => 0.5, // a jitter factor of exactly 1
     ...options,
   });
   const socket = () => FakeWebSocket.instances.at(-1);
   return { room, waits, socket };
 }
+
+/** Run every wait scheduled so far (not the ones they schedule). */
+function runPending(waits) {
+  for (const wait of [...waits]) wait.fn();
+}
+
+const pings = (ws) => ws.raw.filter((text) => text === ROOM_PING).length;
 
 test('hello carries the host token', () => {
   const host = setup({ token: 'secret' });
@@ -281,16 +296,25 @@ test('an ended room stops', () => {
   const summary = { games: [{ key: 'universities', title: 'U', found: 1, total: 10, top: [] }] };
   socket().receive({ type: 'ended', summary });
   assert.deepEqual(summaries, [summary]);
-  socket().drop(4004);
-  assert.equal(waits.length, 0);
+  const scheduled = waits.length;
+  const ws = socket();
+  ws.drop(4004);
+  assert.equal(waits.length, scheduled);
   assert.deepEqual(statuses.at(-1), ['房間已結束', 'off']);
+  // The pings and the silence check die with the socket; nothing connects again.
+  runPending(waits);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.equal(pings(ws), 0);
 });
 
 test('a missing room stops without retrying', () => {
   const { room, waits, socket } = setup();
   socket().open();
+  const scheduled = waits.length;
   socket().drop(4004);
-  assert.equal(waits.length, 0);
+  assert.equal(waits.length, scheduled);
+  runPending(waits);
+  assert.equal(FakeWebSocket.instances.length, 1);
   assert.equal(room.has('universities'), false);
 });
 
@@ -330,8 +354,89 @@ test('close stops reconnecting', () => {
   const { room, waits, socket } = setup();
   socket().open();
   const ws = socket();
+  const scheduled = waits.length;
   room.close();
   assert.equal(ws.closedByClient, true);
   ws.drop(1000);
-  assert.equal(waits.length, 0);
+  assert.equal(waits.length, scheduled);
+  runPending(waits);
+  assert.equal(FakeWebSocket.instances.length, 1);
+});
+
+test('a connected client pings every thirty seconds with the text the room answers by itself', () => {
+  const { waits, socket } = setup();
+  socket().open();
+  assert.deepEqual(waits.map((w) => w.ms), [30000, 75000]);
+  const ws = socket();
+  waits[0].fn();
+  assert.equal(ws.raw.at(-1), '{"type":"ping"}');
+  assert.equal(ws.raw.at(-1), ROOM_PING);
+  assert.equal(waits.at(-1).ms, 30000);
+  waits.at(-1).fn();
+  assert.equal(pings(ws), 2);
+});
+
+test('a connection that stays silent for 75 seconds is closed and reconnects', () => {
+  let clock = 0;
+  const { room, waits, socket } = setup({ now: () => clock });
+  const statuses = [];
+  room.onStatus((text, kind) => statuses.push([text, kind]));
+  socket().open();
+  socket().receive(snapshotMessage(0));
+  const ws = socket();
+  const watch = waits.find((w) => w.ms === 75000);
+  // Any message, a pong included, counts as a sign of life.
+  clock = 40000;
+  ws.receive({ type: 'pong' });
+  clock = 75000;
+  watch.fn();
+  assert.equal(ws.closedByClient, false);
+  assert.equal(waits.at(-1).ms, 40000);
+  clock = 115000;
+  waits.at(-1).fn();
+  assert.equal(ws.closedByClient, true);
+  assert.deepEqual(statuses.at(-1), ['重新連線中…', 'off']);
+  assert.equal(waits.at(-1).ms, 1000);
+  waits.at(-1).fn();
+  assert.equal(FakeWebSocket.instances.length, 2);
+  // The dead socket's own close event, whenever it comes, changes nothing.
+  const count = waits.length;
+  ws.drop(1006);
+  assert.equal(waits.length, count);
+});
+
+test('pings stop when the socket closes or the client is closed', () => {
+  const dropped = setup();
+  dropped.socket().open();
+  const first = dropped.socket();
+  first.drop(1006);
+  const reconnect = dropped.waits.at(-1);
+  for (const wait of dropped.waits.filter((w) => w !== reconnect)) wait.fn();
+  assert.equal(pings(first), 0);
+  assert.equal(first.closedByClient, false);
+  assert.equal(FakeWebSocket.instances.length, 1);
+
+  const closed = setup();
+  closed.socket().open();
+  const ws = closed.socket();
+  closed.room.close();
+  runPending(closed.waits);
+  assert.equal(pings(ws), 0);
+  assert.equal(FakeWebSocket.instances.length, 1);
+});
+
+test('reconnect waits are spread by the injected random factor', () => {
+  for (const [random, factor] of [[() => 0.25, 0.75], [() => 0.75, 1.25]]) {
+    const { waits, socket } = setup({ random });
+    socket().open();
+    socket().drop(1006);
+    assert.equal(waits.at(-1).ms, 1000 * factor);
+    waits.at(-1).fn();
+    socket().drop(1006);
+    assert.equal(waits.at(-1).ms, 2000 * factor);
+    waits.at(-1).fn();
+    socket().open();
+    socket().drop(4001);
+    assert.equal(waits.at(-1).ms, 30000 * factor);
+  }
 });

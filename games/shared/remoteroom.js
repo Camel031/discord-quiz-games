@@ -9,6 +9,13 @@ const BACKOFF_MAX_MS = 10000;
 const FULL_RETRY_MS = 30000;
 const OPEN = 1;
 
+// Byte for byte the PING of worker/room.js: the runtime answers it with PONG without waking the room.
+const PING = '{"type":"ping"}';
+const PING_EVERY_MS = 30000;
+// No message of any kind for this long: the connection is taken as dead (a phone that slept).
+const SILENCE_LIMIT_MS = 75000;
+
+const CLOSE_ABNORMAL = 1006;
 const CLOSE_FULL = 4001;
 const CLOSE_BAD_HOST = 4003;
 const CLOSE_GONE = 4004;
@@ -32,6 +39,7 @@ export function createRemoteRoom({
   WebSocketImpl = WebSocket,
   now = () => Date.now(),
   schedule = (fn, ms) => setTimeout(fn, ms),
+  random = Math.random,
 }) {
   const url = `${origin.replace(/^http/, 'ws')}/ws/${code}`;
   let hostToken = token;
@@ -45,6 +53,8 @@ export function createRemoteRoom({
   let waitingForSnapshot = true; // events are ignored until a snapshot arrives
   let staleHost = false; // the host token was refused (4003): say so next to the viewer status
   let resyncRun = 0; // changes to cancel the pending resync retry
+  let heartbeatRun = 0; // changes to cancel the pending ping and silence check
+  let heardAt = 0; // when the current socket last brought a message
   let games = new Map(); // key -> snapshot
   let current = null;
   let serverTime = 0;
@@ -147,8 +157,48 @@ export function createRemoteRoom({
     }
   }
 
+  // Each wait is spread over 0.5x to 1.5x, so the viewers of a room that restarted do not all
+  // reconnect in the same instant.
   function retryIn(ms) {
-    schedule(connect, ms);
+    schedule(connect, ms * (0.5 + random()));
+  }
+
+  function stopHeartbeat() {
+    heartbeatRun += 1;
+  }
+
+  // While ws is the open socket: ping every PING_EVERY_MS, and drop it after SILENCE_LIMIT_MS
+  // without any message, through the same reconnect path as a lost connection.
+  function startHeartbeat(ws) {
+    stopHeartbeat();
+    const run = heartbeatRun;
+    const alive = () => run === heartbeatRun && socket === ws;
+    heardAt = now();
+    const ping = () => {
+      if (!alive()) return;
+      if (ws.readyState === OPEN) ws.send(PING);
+      schedule(ping, PING_EVERY_MS);
+    };
+    const watch = () => {
+      if (!alive()) return;
+      const left = heardAt + SILENCE_LIMIT_MS - now();
+      if (left > 0) {
+        schedule(watch, left);
+        return;
+      }
+      console.error('[remoteroom] no message for 75 s, reconnecting');
+      // Detach first, which also ends this heartbeat: the dead socket's close event may come much
+      // later, or never.
+      socket = null;
+      try {
+        ws.close();
+      } catch (err) {
+        console.error('[remoteroom] closing a silent socket failed', err);
+      }
+      onClose(CLOSE_ABNORMAL);
+    };
+    schedule(ping, PING_EVERY_MS);
+    schedule(watch, SILENCE_LIMIT_MS);
   }
 
   function onClose(code) {
@@ -186,9 +236,11 @@ export function createRemoteRoom({
     ws.onopen = () => {
       if (socket !== ws) return;
       send(hostToken ? { type: 'hello', role: 'host', token: hostToken } : { type: 'hello', role: 'viewer' });
+      startHeartbeat(ws);
     };
     ws.onmessage = (event) => {
       if (socket !== ws) return;
+      heardAt = now();
       let msg;
       try {
         msg = JSON.parse(event.data);
@@ -201,6 +253,7 @@ export function createRemoteRoom({
     ws.onclose = (event) => {
       if (socket !== ws) return;
       socket = null;
+      stopHeartbeat();
       onClose(event.code);
     };
   }
@@ -246,6 +299,7 @@ export function createRemoteRoom({
     close() {
       closed = true;
       resyncRun += 1;
+      stopHeartbeat();
       failPending('room client closed');
       if (socket) socket.close();
     },

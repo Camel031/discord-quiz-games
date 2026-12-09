@@ -49,7 +49,7 @@ describe('worker routes', () => {
     expect((await call(`/ws/${code}`)).status).toBe(426);
     const upgrade = { Upgrade: 'websocket' };
     expect((await call(`/ws/${code}`, { headers: { ...upgrade, Origin: 'https://evil.example' } })).status).toBe(403);
-    expect((await call(`/ws/zzzzzzzzzz`, { headers: { ...upgrade, Origin: ORIGIN } })).status).toBe(404);
+    expect((await call(`/ws/not-a-code`, { headers: { ...upgrade, Origin: ORIGIN } })).status).toBe(404);
 
     const res = await call(`/ws/${code}`, { headers: { ...upgrade, Origin: ORIGIN } });
     expect(res.status).toBe(101);
@@ -61,6 +61,21 @@ describe('worker routes', () => {
     ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
     expect((await snapshot).type).toBe('snapshot');
     ws.close(1000, 'done');
+  });
+
+  it('a socket to a room that is gone is closed with 4004, so the page stops retrying', async () => {
+    const { code } = await devRoom({ guildId: 'g-ws-gone', channelId: 'c-ws-gone' });
+    await env.ROOM.getByName(roomName('g-ws-gone', 'c-ws-gone')).end('host');
+    for (const gone of [code, 'zzzzzzzzzz']) {
+      const res = await call(`/ws/${gone}`, { headers: { Upgrade: 'websocket', Origin: ORIGIN } });
+      expect(res.status).toBe(101);
+      const ws = res.webSocket;
+      const closed = new Promise((resolve) => {
+        ws.addEventListener('close', (event) => resolve({ code: event.code, reason: event.reason }));
+      });
+      ws.accept();
+      expect(await closed).toEqual({ code: 4004, reason: 'room is not open' });
+    }
   });
 
   it('festival images need an unlocked item', async () => {
