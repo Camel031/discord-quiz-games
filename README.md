@@ -447,3 +447,50 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 5. 在主持人頁切換遊戲、交卷、公布解答、重新開始，觀眾頁都會跟著變。重新整理觀眾頁，或停掉再重新啟動 `wrangler dev`，兩個分頁會自動重連並重畫。
 6. 音樂祭的手環圖片在答對（或公布解答）之前，網址 `/festivals/img/<id>.webp?room=<房間碼>` 回 404；答對後才有圖片。`answers.json` 在任何遊戲底下都回 404。
 7. 結束後用程序 ID 停掉 `wrangler dev`（它會留下 `workerd` 子程序，可用 `taskkill /T /F /PID <PID>` 一併結束），並刪除 persist 資料夾。
+
+### 接上測試用 Discord application
+
+要在真的 Discord 伺服器試 slash command，需要一個和正式 bot 分開的測試 application，以及一條讓 Discord 打得到本機 Worker 的公開通道。以下由擁有者操作；token 只貼進 `.dev.vars`，不要貼在對話或指令列。
+
+1. 到 Discord Developer Portal 建立一個測試用 application（不要用正式 bot 那個）。Bot 頁打開 Message Content Intent。
+2. 把四個值貼進 `.dev.vars`（每行一個，不加引號；`DEV_MODE=1` 照舊保留）：
+
+   ```
+   DEV_MODE=1
+   DISCORD_APP_ID=<application ID>
+   DISCORD_PUBLIC_KEY=<General Information 頁的 Public Key>
+   DISCORD_TOKEN=<Bot 頁的 token>
+   DISCORD_GUILD_ID=<測試伺服器 ID>
+   ```
+
+   `DISCORD_TOKEN` 一旦不是空字串，Worker 就不再把 REST 呼叫交給 `devRecorder`，而是真的送到 Discord。所以測試用 token 只放測試 application 的，並且確認 `DEV_MODE=1` 只出現在 `.dev.vars`，部署環境不設。
+3. 用下面的網址把 bot 邀請進測試伺服器（把 `<APP_ID>` 換成 application ID）。`permissions=68672` 是 View Channel、Send Messages、Add Reactions、Read Message History 四項的總和：
+
+   ```
+   https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot%20applications.commands&permissions=68672
+   ```
+
+4. 啟動 Worker，作法和上面「本機試玩公開房間」第 1 步相同（`CHOKIDAR_USEPOLLING`、`--persist-to`，第一次要先套用 D1 migration）。下面的 cloudflared 要指向同一個 port，這裡沿用 18431；如果你改用別的 port，兩邊要一起改：
+
+   ```powershell
+   $env:CHOKIDAR_USEPOLLING = '1'
+   npx wrangler dev --port 18431 --inspector-port 19431 --persist-to C:\Temp\wstate
+   ```
+
+5. 另開一個視窗，用 cloudflared 的 quick tunnel 把本機 port 開到公開網址（需要先安裝 `cloudflared`）：
+
+   ```powershell
+   cloudflared tunnel --url http://127.0.0.1:18431
+   ```
+
+   它會印出一個 `https://<隨機名稱>.trycloudflare.com` 的網址。每次重新啟動 tunnel，網址都會換。
+6. 在 Developer Portal 的 General Information 頁，把上面的網址加上 `/interactions` 填進 Interactions Endpoint URL 並存檔。存檔時 Discord 會送一個 PING 與一個簽章錯誤的請求，Worker 要正確回應才存得下來；失敗的話先確認 `wrangler dev` 與 tunnel 都在跑，且 `DISCORD_PUBLIC_KEY` 沒貼錯。
+7. 註冊指令（`W:\home\camel0311\code\Game` 底下，PowerShell）：
+
+   ```powershell
+   node tools/register_commands.mjs
+   ```
+
+   工具從 repo 根目錄的 `.dev.vars` 讀 `DISCORD_APP_ID`、`DISCORD_TOKEN`、`DISCORD_GUILD_ID`，不論目前的工作目錄在哪。`.dev.vars` 裡缺任何一個，就印出缺的名稱並以 1 結束。成功時只印出註冊的指令名稱，失敗時只印出 HTTP status，都不印 token。指令註冊在這個測試伺服器（guild）底下，所以立刻生效。
+
+`.dev.vars` 的寫法：一行一個 `KEY=VALUE`，空行與 `#` 開頭的行會被忽略，沒有 `=` 的行也會被略過；以第一個 `=` 分隔，值裡面可以再有 `=`；值照原樣保留，引號不會被去掉，所以不要加引號。
