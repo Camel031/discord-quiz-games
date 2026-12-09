@@ -409,6 +409,13 @@
     *, *::before, *::after { animation: none !important; transition: none !important; }
     .toast .check { stroke-dashoffset: 0; }
   }
+
+  /* A viewer of a public room only watches: no answer box, hand-in, reveal or restart. */
+  body.viewer #guessForm,
+  body.viewer .hint,
+  body.viewer section.actions,
+  body.viewer #rpReveal,
+  body.viewer #rpRestart { display: none !important; }
 </style>
 </head>
 <body>

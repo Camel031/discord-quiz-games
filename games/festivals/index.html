@@ -692,6 +692,13 @@
     *, *::before, *::after { animation: none !important; transition: none !important; }
     .band.img.bonus .band-fabric::after { animation: none; }
   }
+
+  /* A viewer of a public room only watches: no answer box, hand-in, reveal or restart. */
+  body.viewer #guessForm,
+  body.viewer .help,
+  body.viewer .board > .actions,
+  body.viewer #rpReveal,
+  body.viewer #rpRestart { display: none !important; }
 </style>
 </head>
 <body>

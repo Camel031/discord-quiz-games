@@ -423,3 +423,27 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 ```
 
 它建立房間、印出觀眾與主持人網址，按 Enter 後每隔 `--delay` 毫秒送一則，並印出每則的結果（`statuses=correct` 等）。格式比照 `tools/dev_server.py --replay`。
+
+### 本機試玩公開房間
+
+不接 Discord 也能完整走過一場公開房間。以下用 `C:\Temp\wstate` 當 persist 資料夾，port 用 18431（8787 常被別的程式占用，先用 `Get-NetTCPConnection -LocalPort 18431` 確認沒人用）。
+
+1. 啟動 Worker（PowerShell，工作目錄 `W:\home\camel0311\code\Game`；persist 資料夾第一次要先套用 D1 migration，見上一節）：
+
+   ```powershell
+   $env:CHOKIDAR_USEPOLLING = '1'
+   npx wrangler dev --port 18431 --inspector-port 19431 --persist-to C:\Temp\wstate
+   ```
+
+2. 另開一個終端機建立房間並送答案：
+
+   ```powershell
+   node tools/cf_replay.mjs --base http://127.0.0.1:18431 "政大:Alice" "清大:Bob"
+   ```
+
+   它印出觀眾網址（`/r/<房間碼>`）與主持人網址（多一段 `#host=...`），先不要按 Enter。
+3. 瀏覽器分頁各開一個：觀眾網址看到的只有地圖、排行與即時作答，沒有作答欄、公布解答、交卷、再玩一次；主持人網址則都有。
+4. 在終端機按 Enter，答案會依序送出，兩個分頁同時解鎖並顯示作者名稱。在主持人頁自己作答，本場排行顯示「主持人」。
+5. 在主持人頁切換遊戲、交卷、公布解答、重新開始，觀眾頁都會跟著變。重新整理觀眾頁，或停掉再重新啟動 `wrangler dev`，兩個分頁會自動重連並重畫。
+6. 音樂祭的手環圖片在答對（或公布解答）之前，網址 `/festivals/img/<id>.webp?room=<房間碼>` 回 404；答對後才有圖片。`answers.json` 在任何遊戲底下都回 404。
+7. 結束後用程序 ID 停掉 `wrangler dev`（它會留下 `workerd` 子程序，可用 `taskkill /T /F /PID <PID>` 一併結束），並刪除 persist 資料夾。

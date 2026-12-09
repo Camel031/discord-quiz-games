@@ -775,6 +775,8 @@ import { norm } from '../shared/norm.js';
   /** Clear the screen and draw the snapshot, without ripples, toasts or animations. */
   function load(snapshot, host) {
     state.host = host;
+    // host is null for a viewer of a public room: the page then only shows the room.
+    document.body.classList.toggle('viewer', host === null);
     clearShown();
     for (const { item, by } of snapshot.found) drawFound(item, by);
     state.latest = snapshot.latest;
@@ -799,7 +801,7 @@ import { norm } from '../shared/norm.js';
     $('mapStatus')?.remove();
     if (snapshot.over && !snapshot.revealed) showReport();
     const input = $('guessInput');
-    if (state.active && !input.disabled) input.focus();
+    if (state.host && state.active && !input.disabled) input.focus();
   }
 
   /** One event of this game from the room. Never sends a command: the room is still emitting it. */
@@ -861,7 +863,7 @@ import { norm } from '../shared/norm.js';
     $('rpReveal').hidden = state.revealed || r.found === r.total;
     $('copyNote').textContent = '';
     $('reportOverlay').classList.add('show');
-    $('rpRestart').focus();
+    $(state.host ? 'rpRestart' : 'rpCopy').focus();
   }
 
   async function copyReport() {
@@ -981,7 +983,7 @@ import { norm } from '../shared/norm.js';
     state.active = Boolean(active);
     const input = $('guessInput');
     // Disabled until the snapshot arrives and after the paper is handed in; focusing it then does nothing.
-    if (state.active && !input.disabled) input.focus();
+    if (state.host && state.active && !input.disabled) input.focus();
   }
 
   let resolveReady;
