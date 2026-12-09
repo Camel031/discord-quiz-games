@@ -46,6 +46,15 @@ export function createDiscordClient({ token, appId, fetchImpl = fetch }) {
         result.blocked = true;
       }
     }
+    if (res.status === 403) {
+      // Discord's JSON error code tells "the bot may not act here" from "this one author blocked the bot".
+      try {
+        const code = JSON.parse(await res.text())?.code;
+        if (typeof code === 'number') result.code = code;
+      } catch {
+        // an empty or non-JSON body gives no code
+      }
+    }
     console.error(`discord ${method} ${redactPath(path)} failed with status ${res.status}`);
     return result;
   }

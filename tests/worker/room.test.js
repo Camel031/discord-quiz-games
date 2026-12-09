@@ -245,7 +245,7 @@ describe('room durable object', () => {
     const original = devRecorder.addReaction;
     devRecorder.addReaction = async (...args) => {
       devRecorder.calls.push({ method: 'addReaction', args });
-      return { ok: false, status: 403 };
+      return { ok: false, status: 403, code: 50013 };
     };
     const before = Date.now();
     try {
@@ -264,6 +264,34 @@ describe('room durable object', () => {
     expect(queued.items).toEqual(['m2', 'm3']);
     expect(queued.pausedUntil).toBeGreaterThanOrEqual(before + REACTION_BLOCK_MS);
     expect(queued.alarm).toBe(queued.pausedUntil);
+  });
+
+  it('a 403 because one author blocked the bot drops only that reaction', async () => {
+    const { stub, channelId, chat } = await openTestRoom('reaction-author-blocked');
+    const original = devRecorder.addReaction;
+    let first = true;
+    devRecorder.addReaction = async (...args) => {
+      devRecorder.calls.push({ method: 'addReaction', args });
+      if (first) {
+        first = false;
+        return { ok: false, status: 403, code: 90001 };
+      }
+      return { ok: true, data: {} };
+    };
+    try {
+      await chat('m1', '臺大');
+      await chat('m2', '清大');
+      await chat('m3', 'nope');
+    } finally {
+      devRecorder.addReaction = original;
+    }
+    expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1', 'm2', 'm3']);
+    const queued = await runInDurableObject(stub, (instance) => ({
+      items: instance.reactions.items,
+      pausedUntil: instance.reactions.pausedUntil,
+    }));
+    expect(queued.items).toEqual([]);
+    expect(queued.pausedUntil).toBe(0);
   });
 
   it('final standings are posted once per completed game', async () => {

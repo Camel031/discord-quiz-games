@@ -40,6 +40,10 @@ const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions']
 // Recorder calls whose first argument is a channel ID.
 const CHANNEL_METHODS = ['addReaction', 'postMessage'];
 
+// Discord 403 codes meaning the bot itself may not react in the channel (50001 Missing Access,
+// 50013 Missing Permissions); other 403s, such as 90001 (an author blocked the bot), are per message.
+const NO_ACCESS_CODES = [50001, 50013];
+
 const encoder = new TextEncoder();
 
 // The summary goes to every viewer and is stored, so its rows keep only what the end text and the
@@ -170,8 +174,8 @@ export class RoomDO extends DurableObject {
     const discord = getDiscord(this.env);
     for (const [i, item] of ready.entries()) {
       const res = await discord.addReaction(item.channelId, item.messageId, REACTIONS[item.status]);
-      const blocked = res.blocked || res.status === 403;
-      // Any other failure (logged by the client) drops only this reaction.
+      const blocked = res.blocked || (res.status === 403 && NO_ACCESS_CODES.includes(res.code));
+      // Any other failure (logged by the client), including a 403 for one author, drops only this reaction.
       if (res.ok || (!blocked && res.retryAfterMs === undefined)) continue;
       if (!this.#isOpen()) return;
       const at = Date.now();

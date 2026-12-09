@@ -103,6 +103,32 @@ test('other failures log status and path but never the token', async () => {
   assert.ok(!logged[0].includes('sekrit'));
 });
 
+test('a 403 passes on the Discord error code', async () => {
+  const f = fakeFetch(new Response('{"code":50013,"message":"Missing Permissions"}', { status: 403 }));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    assert.deepEqual(await client.addReaction('1', '2', 'x'), { ok: false, status: 403, code: 50013 });
+  } finally {
+    console.error = orig;
+  }
+});
+
+test('a 403 with an empty, codeless or non-JSON body has no code and does not throw', async () => {
+  const orig = console.error;
+  console.error = () => {};
+  try {
+    for (const text of ['{}', '', 'Forbidden', '{"code":"x"}']) {
+      const f = fakeFetch(new Response(text, { status: 403 }));
+      const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+      assert.deepEqual(await client.addReaction('1', '2', 'x'), { ok: false, status: 403 });
+    }
+  } finally {
+    console.error = orig;
+  }
+});
+
 test('recorder keeps calls as method and args', async () => {
   const r = createRecorder();
   const res = await r.postMessage('1', 'hello');
