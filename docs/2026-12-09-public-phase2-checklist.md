@@ -27,9 +27,17 @@
 
 全部通過再進第二部分。有項目失敗就先修，不部署。
 
+## 兩部分之間：收掉本機環境
+
+1. 在測試伺服器對每個本機房間下 `/end`。
+2. 停掉 `wrangler dev` 與 cloudflared（用 PID 結束，確認沒有殘留的 `workerd`）。
+3. 再進第二部分部署，並把 Interactions Endpoint URL 換成 workers.dev 的網址。
+
+注意：`.dev.vars` 裡的 `DISCORD_TOKEN` 不是空字串時，本機 Worker 也會連 Gateway。本機 Worker 與部署後的 Worker 同時對同一個測試 application 運作，會開出兩條 Gateway 連線，同一個頻道的訊息被處理兩次，Gateway 觀察的數字也會失真。所以部署之後不要再啟動本機 Worker；要再試本機，先 `/end` 部署端的房間並把 Interactions Endpoint URL 換回去。
+
 ## 第二部分：部署到 Cloudflare
 
-以下指令在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。
+以下指令在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。第二部分的本機測試（`npx vitest run` 等）不需要上面的 secret。
 
 ### 1. 登入與資料庫
 
@@ -45,7 +53,7 @@
    npx wrangler d1 create quiz-rooms
    ```
 
-   輸出會有 `database_id`。把它填進 `wrangler.jsonc` 的 `d1_databases[0].database_id`（取代全是 0 的占位值）。
+   輸出會有 `database_id`。若 wrangler 問要不要把 binding 寫進設定檔，回答 No，改由自己把 `database_id` 填進 `wrangler.jsonc` 的 `d1_databases[0].database_id`（取代全是 0 的占位值），避免重複加一筆 binding。
 3. 套用 migration 到遠端：
 
    ```powershell
@@ -64,7 +72,7 @@ npx wrangler secret put DISCORD_PUBLIC_KEY
 npx wrangler secret put DISCORD_APP_ID
 ```
 
-不要設 `DEV_MODE`。
+第一次部署之前 Worker 還不存在，`wrangler secret put` 可能問要不要建立這個 Worker，回答 Yes。不要設 `DEV_MODE`。
 
 ### 3. 部署與接上 Discord
 
@@ -102,26 +110,44 @@ npx wrangler secret put DISCORD_APP_ID
 
 目的：確認 Gateway 連線連續 24 小時以上時，斷線與 Resume 的表現可接受。
 
-1. 開一個房間，讓 Gateway 連著至少 24 小時。房間最長 12 小時，到期時再開一個。
-2. 另開一個終端機看 Worker 的 log：
+準備：
 
-   ```powershell
-   npx wrangler tail --format json
-   ```
+- 開一個房間讓 Gateway 連著至少 24 小時。房間最長 12 小時（`worker/limits.js` 的 `LIFETIME_MS`），到期時 Gateway 在沒有房間後以 1000 關閉連線並清掉 session，下一個房間會從全新的 Identify 開始。這是正常結束，在表中標「房間到期、重開」，不算斷線或 Resume 失敗。
+- 另開一個終端機，把 log 存成檔案，不要只看畫面：
 
-3. Worker 實際印出的行（見 `worker/gateway.js`）：
-   - 每次 alarm（約每 15 秒）一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`，每個 shard 各一行，數字是上一個檢查間隔的累計。
-   - 每次斷線一行 `{"gateway":<shard>,"closed":<close code>,"next":"resume"|"identify","delayMs":N}`。`next` 是 `resume` 表示手上有 session，會嘗試 Resume；`identify` 表示重新登入。
-   - 遇到不可重連的 close code（4004、4010 到 4014）印 `[gateway] closed with <code>; not reconnecting`，之後這個 shard 不再自動連線。
-   - 其他錯誤以 `[gateway]` 開頭（socket error、忽略不合法的 frame、轉送訊息失敗等）。
-4. Resume 成功或失敗沒有專門的 log 行。判斷方式：某次 `next` 為 `resume` 的斷線之後，下一個 alarm 若恢復每 15 秒一行的 received 統計，且沒有緊接另一行 `closed`，算 Resume 成功；若接著又出現 `"next":"identify"` 的斷線（例如 Invalid Session 後重連），算 Resume 失敗。
-5. 觀察紀錄表（新增列由擁有者填）：
+  ```powershell
+  npx wrangler tail --format json | Tee-Object -FilePath <存檔路徑>
+  ```
 
-   | 時間 | 事件 | close code | 處理結果 |
-   |---|---|---|---|
-   | | | | |
+- 觀察期間電腦不要睡眠，tail 要一直開著。tail 中斷的那段時間沒有紀錄，重新啟動後，把中斷與恢復的時間記在下面的表裡，該時段不列入統計。
 
-6. 另外記下每個 shard 的 received 與 dropped 的大致範圍（每 15 秒）。
+Worker 實際印出的行（見 `worker/gateway.js`），都是一行 JSON，`gateway` 是 shard 編號：
+
+- `{"gateway":0,"event":"connect","mode":"resume"|"identify"}`：開一條新的連線，`mode` 是這次要 Resume 還是重新 Identify。
+- `{"gateway":0,"event":"ready"}`：新 session 建立（Identify 成功）。
+- `{"gateway":0,"event":"resumed"}`：Resume 成功。
+- `{"gateway":0,"event":"reconnect","reason":"op7"|"op9"|"zombie"|"hello-timeout","resume":true|false}`：Worker 主動換連線。`op9` 同時涵蓋 Invalid Session 的 d 為 true（`resume` 是 true）與 d 為 false（`resume` 是 false），要看 `resume` 欄位。`zombie` 是心跳沒收到 ack，`hello-timeout` 是開了連線卻一直沒收到 Hello。
+- `{"gateway":0,"event":"close","closed":<close code>,"next":"resume"|"identify","delayMs":<n>}`：連線被關閉，`next` 是之後的做法。
+- `{"gateway":0,"received":N,"forwarded":N,"dropped":N}`：統計行，每次 alarm 一行，最多每 15 秒一行；`received` 只算 MESSAGE_CREATE。沒有連線時這行照樣會印，所以它不能當作連線中的證據，要看 `ready` 或 `resumed` 之後有沒有新的 `close`。
+- 不可重連的 close code（4004、4010 到 4014）會印 `[gateway] closed with <code>; not reconnecting`，之後這個 shard 不再自動連線，要手動處理並記錄。其他錯誤以 `[gateway]` 開頭（socket error、不合法的 frame、轉送訊息失敗等）。
+
+怎麼數（對存檔的 log 用 `Select-String` 之類的方式篩出各種 event）：
+
+- 斷線次數：`"event":"close"` 的行數（房間到期的 1000 不算）。
+- Resume 嘗試次數：`"event":"connect"` 且 `"mode":"resume"` 的行數。
+- Resume 成功：該次 connect 之後出現 `"event":"resumed"`。
+- Resume 失敗：該次 connect 之後出現 `reconnect` 且 `"resume":false`，或接著又出現 `"mode":"identify"` 的 connect，之後以 `ready` 收場。
+- 全新 session：`"event":"ready"` 的行數（開機或房間到期重開的第一個 ready 不算失敗）。
+- 殭屍連線與 Hello 逾時：`reconnect` 行的 `reason` 為 `zombie` 或 `hello-timeout` 的次數。
+- 超過 2 分鐘沒接回：每次 `close` 或 `reconnect` 行，到下一個 `resumed` 或 `ready` 行的時間差超過 2 分鐘。
+
+觀察紀錄表（擁有者逐列填）：
+
+| 時間 | 事件 | close code | 處理結果 |
+|---|---|---|---|
+| | | | |
+
+另外記下每個 shard 的 received 與 dropped 大致範圍。tail 中斷、房間到期重開也各列一行。
 
 判斷標準：24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒有接回，就照設計文件 4.3 考慮改走 B（Containers）。
 

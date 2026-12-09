@@ -398,7 +398,7 @@ Set-Content -Path .dev.vars -Value 'DEV_MODE=1'
 
 - 檔案監看失敗（`EISDIR ... watch`）：啟動前設 `$env:CHOKIDAR_USEPOLLING = '1'`。
 - SQLite 鎖定失敗（`SQLITE_BUSY`）：加 `--persist-to` 指向 Windows 本機的資料夾，例如 `npx wrangler dev --persist-to C:\Temp\wstate`。
-- Windows 上多個 dev server 可以同時綁同一個 port，curl 可能打到別人的伺服器；用冷門的 `--port` 與 `--inspector-port`，並確認 `Get-NetTCPConnection -LocalPort <port>` 的程序是自己的。
+- Windows 上多個 dev server 可以同時綁同一個 port，curl 可能打到別人的伺服器；用冷門的 `--port` 與 `--inspector-port`，並確認 `Get-NetTCPConnection -LocalPort <port>` 的行程是自己的。
 
 靜態檔來自 `games/`。`games/.assetsignore` 讓 `answers.json` 不會被當成靜態檔送出，`games/_headers` 對所有路徑加 `X-Frame-Options` 與 `frame-ancestors`；Worker 自己回應的內容由 `worker/index.js` 補同樣的標頭。
 
@@ -446,7 +446,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 4. 在終端機按 Enter，答案會依序送出，兩個分頁同時解鎖並顯示作者名稱。在主持人頁自己作答，本場排行顯示「主持人」。
 5. 在主持人頁切換遊戲、交卷、公布解答、重新開始，觀眾頁都會跟著變。重新整理觀眾頁，或停掉再重新啟動 `wrangler dev`，兩個分頁會自動重連並重畫。
 6. 音樂祭的手環圖片在答對（或公布解答）之前，網址 `/festivals/img/<id>.webp?room=<房間碼>` 回 404；答對後才有圖片。`answers.json` 在任何遊戲底下都回 404。
-7. 結束後用程序 ID 停掉 `wrangler dev`（它會留下 `workerd` 子程序，可用 `taskkill /T /F /PID <PID>` 一併結束），並刪除 persist 資料夾。
+7. 結束後用 PID 停掉 `wrangler dev`（它會留下 `workerd` 子程序，可用 `taskkill /T /F /PID <PID>` 一併結束），並刪除 persist 資料夾。
 
 ### 接上測試用 Discord application
 
@@ -504,4 +504,4 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - 設定三個 secret：`npx wrangler secret put DISCORD_TOKEN`、`DISCORD_PUBLIC_KEY`、`DISCORD_APP_ID`。值在提示出現後自己貼，不要放在指令列或對話。不設 `DEV_MODE`，所以部署環境沒有 `/dev/*` 路徑。
 - `npx wrangler deploy` 之後，把 `https://discord-quiz-games.<子網域>.workers.dev/interactions` 填進測試 application 的 Interactions Endpoint URL，再執行 `node tools/register_commands.mjs`。
 - 部署後確認 `/dev/rooms` 與 `/universities/answers.json` 都回 404，再在測試伺服器試玩一場。
-- Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log。Gateway 每 15 秒印一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`，斷線時印 `{"gateway":<shard>,"closed":<code>,"next":"resume"|"identify","delayMs":N}`，不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
+- Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log，並存成檔案（`| Tee-Object -FilePath <路徑>`）。部署之後不要再同時跑本機 Worker 連同一個測試 application，否則 Gateway 會有兩條連線。Gateway 印的 JSON 行有 `connect`、`ready`、`resumed`、`reconnect`、`close` 等 event，另外每次 alarm（最多每 15 秒）一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`（沒連線時也會印），不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
