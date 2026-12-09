@@ -108,38 +108,70 @@ npx wrangler secret put DISCORD_APP_ID
 
 ### 6. Gateway 觀察（設計文件第 13 節步驟 7）
 
-目的：確認 Gateway 連線連續 24 小時以上時，斷線與 Resume 的表現可接受。
+目的：確認 Gateway 連線累計連著 24 小時以上時，斷線與 Resume 的表現可接受。
+
+房間會自己結束，所以不可能開一個房間就連續觀察 24 小時：
+
+- 閒置：`worker/limits.js` 的 `IDLE_MS` 是 30 分鐘，30 分鐘內沒有頻道裡的作答，也沒有主持人指令，房間就結束。
+- 到期：`LIFETIME_MS` 是 12 小時，一定會結束。
+- 房間結束後最後一個頻道被取消註冊，Gateway 以 1000 關閉連線並清掉 session。這時 Gateway 不印任何 log 行（連線先被脫離才關閉），可見的標記是 Discord 頻道裡 bot 貼出的成績。下一個房間開起來是全新的 Identify。
+
+做法二選一：
+
+1. 讓房間保持活動：至少每 30 分鐘在頻道打一次作答，或在主持人頁下一個指令。
+2. 分段觀察：房間結束就再 `/start` 一個，每一段各自記錄。
+
+每次房間閒置結束或到期，都在紀錄表記一列「房間閒置結束」或「房間到期」，時間取自 Discord 的成績貼文，後面接一次全新 Identify，這不算斷線，也不算 Resume 失敗。24 小時的總量是各段連線時間的加總，不是從第一次開房間起算的時鐘時間。要不要為了觀察而加一個只給測試用的較長閒置上限，由擁有者決定。
 
 準備：
 
-- 開一個房間讓 Gateway 連著至少 24 小時。房間最長 12 小時（`worker/limits.js` 的 `LIFETIME_MS`），到期時 Gateway 在沒有房間後以 1000 關閉連線並清掉 session，下一個房間會從全新的 Identify 開始。這是正常結束，在表中標「房間到期、重開」，不算斷線或 Resume 失敗。
 - 另開一個終端機，把 log 存成檔案，不要只看畫面：
 
   ```powershell
   npx wrangler tail --format json | Tee-Object -FilePath <存檔路徑>
   ```
 
-- 觀察期間電腦不要睡眠，tail 要一直開著。tail 中斷的那段時間沒有紀錄，重新啟動後，把中斷與恢復的時間記在下面的表裡，該時段不列入統計。
+- 觀察期間電腦不要睡眠，tail 要一直開著。tail 中斷的那段時間沒有紀錄，重新啟動後，把中斷與恢復的時間記在紀錄表，該時段不列入統計。
 
-Worker 實際印出的行（見 `worker/gateway.js`），都是一行 JSON，`gateway` 是 shard 編號：
+存檔格式（讀 wrangler 的 `wrangler-dist/cli.js` 確認）：`--format json` 對每個 tail 事件印一個縮排 4 格的多行 JSON 物件，不是一個事件一行；Worker 的 `console.log` 內容放在該物件的 `logs[].message`（陣列）裡，是字串，所以檔案裡看到的是跳脫過的 `\"event\":\"close\"`，直接搜尋 `"event":"close"` 找不到。Windows PowerShell 5.1 的 `Tee-Object` 會寫成 UTF-16，下面的 snippet 可以直接讀；不要用 WSL 的 grep 讀這個檔案。
 
-- `{"gateway":0,"event":"connect","mode":"resume"|"identify"}`：開一條新的連線，`mode` 是這次要 Resume 還是重新 Identify。
+用這段 PowerShell 把檔案整理成表（`<存檔路徑>` 換成實際路徑）：
+
+```powershell
+$raw = Get-Content -Raw <存檔路徑>
+$chunks = [regex]::Split($raw, '(?m)^\}\s*$') | Where-Object { $_.Trim() -ne '' }
+$rows = foreach ($c in $chunks) {
+  $ev = ($c + '}') | ConvertFrom-Json
+  foreach ($l in $ev.logs) {
+    try { $m = $l.message[0] | ConvertFrom-Json } catch { continue }
+    if (-not $m.PSObject.Properties['gateway']) { continue }
+    $t = [DateTimeOffset]::FromUnixTimeMilliseconds([int64]$l.timestamp).LocalDateTime
+    [pscustomobject]@{ time = $t; event = $m.event; mode = $m.mode; reason = $m.reason; resume = $m.resume; closed = $m.closed; next = $m.next; received = $m.received; dropped = $m.dropped }
+  }
+}
+$rows | Where-Object { $_.event } | Format-Table -AutoSize
+```
+
+stats 行沒有 `event` 欄位，所以最後一行的表只列事件行；要看 received 與 dropped 就去掉最後一行的 `Where-Object`。`logs[].timestamp` 的單位（毫秒）wrangler 的原始碼沒有定義型別，上面假設是毫秒；請在工作階段一開始，拿真實檔案的前幾個事件對一次：snippet 跑得出來、時間合理再往下。對不上就改 snippet，不要硬套。
+
+Worker 實際印出的行（見 `worker/gateway.js`），`gateway` 是 shard 編號：
+
+- `{"gateway":0,"event":"connect","mode":"resume"|"identify"}`：開一條新的連線。
 - `{"gateway":0,"event":"ready"}`：新 session 建立（Identify 成功）。
 - `{"gateway":0,"event":"resumed"}`：Resume 成功。
-- `{"gateway":0,"event":"reconnect","reason":"op7"|"op9"|"zombie"|"hello-timeout","resume":true|false}`：Worker 主動換連線。`op9` 同時涵蓋 Invalid Session 的 d 為 true（`resume` 是 true）與 d 為 false（`resume` 是 false），要看 `resume` 欄位。`zombie` 是心跳沒收到 ack，`hello-timeout` 是開了連線卻一直沒收到 Hello。
-- `{"gateway":0,"event":"close","closed":<close code>,"next":"resume"|"identify","delayMs":<n>}`：連線被關閉，`next` 是之後的做法。
-- `{"gateway":0,"received":N,"forwarded":N,"dropped":N}`：統計行，每次 alarm 一行，最多每 15 秒一行；`received` 只算 MESSAGE_CREATE。沒有連線時這行照樣會印，所以它不能當作連線中的證據，要看 `ready` 或 `resumed` 之後有沒有新的 `close`。
-- 不可重連的 close code（4004、4010 到 4014）會印 `[gateway] closed with <code>; not reconnecting`，之後這個 shard 不再自動連線，要手動處理並記錄。其他錯誤以 `[gateway]` 開頭（socket error、不合法的 frame、轉送訊息失敗等）。
+- `{"gateway":0,"event":"reconnect","reason":"op7"|"op9"|"zombie"|"hello-timeout","resume":true|false}`：Worker 主動換連線，這種情況只印 `reconnect` 與後面的 `connect`，不印 `close`。`op9` 同時涵蓋 Invalid Session 的 d 為 true（`resume` 是 true）與 d 為 false（`resume` 是 false），要看 `resume` 欄位。`zombie` 是心跳沒收到 ack，`hello-timeout` 是一直沒收到 Hello。
+- `{"gateway":0,"event":"close","closed":<close code>,"next":"resume"|"identify","delayMs":<n>}`：對方或網路關閉連線。
+- `{"gateway":0,"received":N,"forwarded":N,"dropped":N}`：統計行，每次 alarm 一行，約每 15 秒；`received` 只算 MESSAGE_CREATE。沒有連線時這行照樣會印，所以它不是連線中的證據，要看 `ready` 或 `resumed` 之後有沒有新的 `close` 或 `reconnect`。
+- 不可重連的 close code（4004、4010 到 4014）會印 `[gateway] closed with <code>; not reconnecting`（tail JSON 的 level 是 error）。這之後這個 shard 不再有任何統計行，也不再自動連線，要手動處理並記錄。其他錯誤以 `[gateway]` 開頭（socket error、不合法的 frame、轉送訊息失敗等）。
 
-怎麼數（對存檔的 log 用 `Select-String` 之類的方式篩出各種 event）：
+怎麼數（用上面整理出的表）：
 
-- 斷線次數：`"event":"close"` 的行數（房間到期的 1000 不算）。
-- Resume 嘗試次數：`"event":"connect"` 且 `"mode":"resume"` 的行數。
-- Resume 成功：該次 connect 之後出現 `"event":"resumed"`。
-- Resume 失敗：該次 connect 之後出現 `reconnect` 且 `"resume":false`，或接著又出現 `"mode":"identify"` 的 connect，之後以 `ready` 收場。
-- 全新 session：`"event":"ready"` 的行數（開機或房間到期重開的第一個 ready 不算失敗）。
+- 斷線次數：`close` 行加上 `reconnect` 行（房間結束的 1000 不印這兩種行，不會被算進來）。
+- Resume 嘗試次數：`connect` 且 `mode` 是 `resume` 的行數。
+- 每次 Resume 嘗試的結果：該次 `connect`（`mode` 是 `resume`）之後，下一個事件若是 `resumed` 就是成功；若是 `close`，或是 `reconnect` 且 `resume` 為 false，或是接著出現 `mode` 為 `identify` 的 `connect`，就是失敗。連續兩次 `connect resume` 之間若出現 `close`，第一次算失敗，第二次再依自己的結果算，所以 `connect resume`、`close`、`connect resume`、`resumed` 是一次失敗加一次成功。
+- 全新 session：`ready` 的行數。第一次與房間結束後重開的 `ready` 不算失敗。
 - 殭屍連線與 Hello 逾時：`reconnect` 行的 `reason` 為 `zombie` 或 `hello-timeout` 的次數。
-- 超過 2 分鐘沒接回：每次 `close` 或 `reconnect` 行，到下一個 `resumed` 或 `ready` 行的時間差超過 2 分鐘。
+- 超過 2 分鐘沒接回：每個 `close` 或 `reconnect`（`resume` 為 false 或 true 皆同）的時間，到下一個 `resumed` 或 `ready` 的時間差超過 2 分鐘。
 
 觀察紀錄表（擁有者逐列填）：
 
@@ -147,8 +179,8 @@ Worker 實際印出的行（見 `worker/gateway.js`），都是一行 JSON，`ga
 |---|---|---|---|
 | | | | |
 
-另外記下每個 shard 的 received 與 dropped 大致範圍。tail 中斷、房間到期重開也各列一行。
+房間閒置結束、房間到期、tail 中斷與恢復也各列一行。另外記下每個 shard 的 received 與 dropped 大致範圍。
 
-判斷標準：24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒有接回，就照設計文件 4.3 考慮改走 B（Containers）。
+判斷標準：24 小時（連線時間加總）內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒有接回，就照設計文件 4.3 考慮改走 B（Containers）。
 
 24 小時觀察的結果由擁有者事後補進這份文件，再另外 commit。
