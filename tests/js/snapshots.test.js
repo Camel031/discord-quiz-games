@@ -52,6 +52,7 @@ for (const key of KEYS) {
     let replayed = room.snapshot(key);
     const events = [];
     let checked = 0;
+    const mismatches = []; // the room swallows listener errors, so collect and assert afterwards
     // Compare after every event of this game, while the room is in the state that event describes.
     room.subscribe((event) => {
       events.push(event);
@@ -60,7 +61,11 @@ for (const key of KEYS) {
       const actual = withoutNow(room.snapshot(key));
       // A switch event leaves the snapshot (and its seq) untouched by design.
       if (event.kind === 'switch') actual.seq = replayed.seq;
-      assert.deepEqual(withoutNow(replayed), actual, `snapshot differs after a ${event.kind} event (seq ${event.seq})`);
+      try {
+        assert.deepEqual(withoutNow(replayed), actual, `snapshot differs after a ${event.kind} event (seq ${event.seq})`);
+      } catch (err) {
+        mismatches.push(err);
+      }
       checked += 1;
     });
 
@@ -92,6 +97,7 @@ for (const key of KEYS) {
     if (hinted) assert.ok(kinds.has('hint'));
     assert.ok(events.some((e) => e.kind === 'switch'));
 
+    assert.deepEqual(mismatches, []);
     assert.ok(checked >= 10, 'every event of the game should have been compared');
   });
 }
