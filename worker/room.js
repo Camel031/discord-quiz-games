@@ -83,7 +83,7 @@ export class RoomDO extends DurableObject {
     this.reactions = record?.reactions ?? null;
     this.summary = record?.summary ?? null;
     this.room = null; // non-null exactly while the room is open
-    if (record?.room && this.meta.endedAt === null) {
+    if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
       this.room = this.#buildRoom(record.room.current);
       this.room.restore(record.room);
     }
@@ -115,7 +115,12 @@ export class RoomDO extends DurableObject {
   }
 
   #isOpen() {
-    return this.room !== null && this.ending === null;
+    return this.room !== null;
+  }
+
+  // Everyone was told the room ended (endingAt is stored), but closing it in D1 or storage failed.
+  #isHalfEnded() {
+    return this.meta !== null && this.meta.endingAt != null && this.meta.endedAt == null;
   }
 
   #save(parts) {
@@ -217,13 +222,15 @@ export class RoomDO extends DurableObject {
     const hostSecret = newHostSecret();
     const hostHash = await hashSecret(hostSecret);
     if (this.room !== null) throw new Error('room is already open');
+    if (this.ending !== null || this.#isHalfEnded()) throw new Error('room is still ending');
     if (this.meta !== null) {
       // The last room in this channel ended: start over (deleteAll also drops the alarm).
       await this.ctx.storage.deleteAll();
       if (this.room !== null) throw new Error('room is already open');
     }
     this.meta = {
-      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now, endedAt: null, endReason: null,
+      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now,
+      endingAt: null, endedAt: null, endReason: null,
     };
     this.tally = {};
     this.recent = [];
@@ -284,24 +291,30 @@ export class RoomDO extends DurableObject {
   }
 
   async end(reason) {
-    if (this.summary !== null) return { summary: this.summary };
     if (this.ending !== null) return this.ending;
-    if (!this.#isOpen()) throw new Error('room is not open');
+    if (this.meta?.endedAt != null) return { summary: this.summary };
+    if (!this.#isOpen() && !this.#isHalfEnded()) throw new Error('room is not open');
     this.ending = this.#finish(reason).finally(() => {
       this.ending = null;
     });
     return this.ending;
   }
 
+  // A retry after a failure only redoes the D1 and storage steps; the announcement runs once.
   async #finish(reason) {
-    const now = Date.now();
-    const summary = this.#summary();
-    this.#broadcast({ type: 'ended', summary });
-    for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
-    await getDiscord(this.env).postMessage(this.meta.channelId, roomSummaryText(summary));
-    await closeRoom(this.env.DB, this.meta.code, now);
+    if (this.#isOpen()) await this.#announceEnd(reason);
+    await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
     await this.ctx.storage.deleteAll();
-    this.meta = { ...this.meta, endedAt: now, endReason: reason };
+    this.meta = { ...this.meta, endedAt: this.meta.endingAt };
+    saveRoom(this.ctx.storage.kv, { meta: this.meta, summary: this.summary });
+    return { summary: this.summary };
+  }
+
+  // The end marker and summary are stored before anyone is told, and the room stops taking
+  // answers, commands and viewers from here on.
+  async #announceEnd(reason) {
+    const summary = this.#summary();
+    this.meta = { ...this.meta, endingAt: Date.now(), endReason: reason };
     this.summary = summary;
     this.room = null;
     this.tally = {};
@@ -309,7 +322,9 @@ export class RoomDO extends DurableObject {
     this.announced = [];
     this.reactions = null;
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary });
-    return { summary };
+    this.#broadcast({ type: 'ended', summary });
+    for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
+    await getDiscord(this.env).postMessage(this.meta.channelId, roomSummaryText(summary));
   }
 
   info() {
@@ -339,6 +354,11 @@ export class RoomDO extends DurableObject {
   }
 
   async alarm() {
+    // The runtime retries an alarm that threw, which finishes an end that failed halfway.
+    if (this.#isHalfEnded()) {
+      await this.end(this.meta.endReason);
+      return;
+    }
     if (!this.#isOpen()) return;
     const now = Date.now();
     if (now >= this.meta.createdAt + LIFETIME_MS) {

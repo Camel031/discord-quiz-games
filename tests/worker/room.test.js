@@ -275,7 +275,7 @@ describe('room durable object', () => {
   });
 
   it('the room survives eviction', async () => {
-    const { stub, chat } = await openTestRoom('eviction');
+    const { stub, channelId, chat } = await openTestRoom('eviction');
     const viewer = await connect(stub);
     await hello(viewer, 'viewer');
     await chat('m1', '臺大');
@@ -294,7 +294,10 @@ describe('room durable object', () => {
 
     expect(await stub.info()).toEqual(before.info);
     expect(await stored()).toEqual({ room: before.room, alarm: before.alarm });
+    const tally = () => runInDurableObject(stub, (instance) => structuredClone(instance.tally));
+    const replayed = { reactions: discordCalls('addReaction', channelId).length, tally: await tally() };
     expect(await chat('m2', '清大')).toEqual({ statuses: [], ignored: 'duplicate' });
+    expect({ reactions: discordCalls('addReaction', channelId).length, tally: await tally() }).toEqual(replayed);
     const from = viewer.messages.length;
     expect((await chat('m3', '師大')).statuses).toEqual(['correct']);
     expect(await nextMessage(viewer, (m) => m.type === 'event', from)).toMatchObject({ kind: 'found', seq: lastSeq + 1 });
@@ -394,9 +397,75 @@ describe('room durable object', () => {
 
     expect(await stub.end('idle')).toEqual({ summary });
     expect(discordCalls('postMessage', channelId)).toHaveLength(1);
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.getAlarm())).toBeNull();
     expect(await chat('m2', '清大')).toEqual({ statuses: [], ignored: 'not-open' });
     const late = await connect(stub);
     expect((await closed(late)).code).toBe(4004);
+  });
+
+  it('an end that fails in D1 is finished by a retry that tells nobody twice', async () => {
+    const { stub, code, channelId, openArgs, chat } = await openTestRoom('end-retry');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    await chat('m1', '臺大');
+    // The idle alarm ends the room, and closing it in D1 fails once.
+    await runInDurableObject(stub, (instance, state) => {
+      const realEnv = instance.env;
+      let failures = 1;
+      const db = {
+        prepare(sql) {
+          if (failures === 0 || !sql.startsWith('UPDATE rooms SET ended_at')) return realEnv.DB.prepare(sql);
+          failures -= 1;
+          return {
+            bind: () => ({
+              run: async () => {
+                throw new Error('D1 is down');
+              },
+            }),
+          };
+        },
+      };
+      instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+      instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    const failure = await runDurableObjectAlarm(stub).then(() => null, (err) => err);
+    expect(failure?.message).toMatch(/D1 is down/);
+
+    const endedAt = () => env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first('ended_at');
+    const resultPosts = () =>
+      discordCalls('postMessage', channelId).filter((call) => call.args[1].startsWith('Room ended. Results:'));
+    expect(await endedAt()).toBeNull();
+    expect(resultPosts()).toHaveLength(1);
+    expect(await stub.info()).toMatchObject({ open: false, code, found: { universities: 1 } });
+    expect((await closed(viewer)).code).toBe(4004);
+    // Until the end is finished the room takes no answers, commands, viewers or new room.
+    expect(await chat('m2', '清大')).toEqual({ statuses: [], ignored: 'not-open' });
+    const command = await stub.hostCommand({ action: 'start' }).then(() => null, (err) => err);
+    expect(command?.message).toMatch(/not open/);
+    const reopen = await stub.open(openArgs).then(() => null, (err) => err);
+    expect(reopen?.message).toMatch(/still ending/);
+    const late = await connect(stub);
+    expect((await closed(late)).code).toBe(4004);
+
+    // The runtime retries a throwing alarm handler; runDurableObjectAlarm already removed the alarm,
+    // so call the handler as that retry would, from a fresh instance.
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, (instance) => instance.alarm());
+
+    expect(resultPosts()).toHaveLength(1);
+    expect(viewer.messages.filter((m) => m.type === 'ended')).toHaveLength(1);
+    expect(await endedAt()).toBeTypeOf('number');
+    expect((await stub.info()).open).toBe(false);
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.getAlarm())).toBeNull();
+    const { summary } = await stub.end('host');
+    expect(summary.games[0]).toMatchObject({ key: 'universities', found: 1 });
+    expect(resultPosts()).toHaveLength(1);
+
+    const next = await openRoom(env.DB, { guildId: openArgs.guildId, channelId, hostUserId: 'host-2', now: Date.now() });
+    const { hostSecret } = await stub.open({ ...openArgs, code: next.code });
+    expect(hostSecret).toMatch(SECRET);
+    expect(await stub.info()).toMatchObject({ open: true, code: next.code });
   });
 
   it('a channel can host a new room after the old one ended', async () => {
