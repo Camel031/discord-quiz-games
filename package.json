@@ -1,4 +1,5 @@
 {
+  "name": "discord-quiz-games",
   "private": true,
   "type": "module",
   "scripts": {
