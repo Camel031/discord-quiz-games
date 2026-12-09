@@ -99,13 +99,13 @@ describe('gateway durable object', () => {
 
     const stub = env.GATEWAY.getByName('gateway:test-forward');
     const sockets = await useFakeSockets(stub);
+    // With jitter 0.5 the Hello alarm lands 15 s out, after the wait below.
+    await runInDurableObject(stub, (instance) => {
+      instance.random = () => 0.5;
+    });
     await stub.register(guildId, channelId);
     await hello(stub, sockets[0]);
     await ready(stub, sockets[0]);
-    // Keep the heartbeat alarm out of the wait below.
-    await runInDurableObject(stub, (instance) => {
-      instance.session = { ...instance.session, nextBeatAt: Date.now() + 3_600_000 };
-    });
     const message = (id, channel_id, content) => ({
       op: 0,
       t: 'MESSAGE_CREATE',
@@ -168,10 +168,24 @@ describe('gateway durable object', () => {
     // The old socket's own close event must not drop the new socket or start another reconnect.
     await runInDurableObject(stub, () => sockets[0].emit('close', { code: 4900 }));
     expect((await stub.status()).connected).toBe(true);
+    await hello(stub, sockets[1]);
     await beatIsDue(stub);
     await runDurableObjectAlarm(stub);
     expect(sockets).toHaveLength(2);
     expect(sockets[1].closeCalls).toEqual([]);
+  });
+
+  it('a socket that got Hello is not replaced for being old', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-old-healthy');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000008', '2000000000000000009');
+    await hello(stub, sockets[0]);
+    await runInDurableObject(stub, (instance) => {
+      instance.openedAt = Date.now() - 2 * GATEWAY_CHECK_MS - 1;
+    });
+    await runDurableObjectAlarm(stub);
+    expect(sockets[0].closeCalls).toEqual([]);
+    expect(sockets).toHaveLength(1);
   });
 
   it('a socket that never gets Hello is replaced', async () => {
