@@ -406,9 +406,13 @@ Set-Content -Path .dev.vars -Value 'DEV_MODE=1'
 
 `.dev.vars` 有 `DEV_MODE=1` 時，Worker 多出三條 `/dev/` 路徑，用來不經 Discord 試房間；沒設時這些路徑都回 404。沒有 `DISCORD_TOKEN`（或值是空字串）時，Worker 不會呼叫 Discord，而是把 REST 呼叫交給 `worker/discord.js` 的 `devRecorder` 記在記憶體裡，可用下面的 `GET /dev/rooms/<code>/discord` 查看。
 
+`DISCORD_TOKEN` 不是空字串時，這三條路徑會自動關閉（一律回 404，`DEV_MODE=1` 也一樣），所以開著 cloudflared tunnel 時，帶著真 token 的 Worker 不會把開發路徑開到公開網址。本機流程（`.dev.vars` 只有 `DEV_MODE=1`）照常可用；接過測試 application 之後要再用，就把 `.dev.vars` 的 `DISCORD_TOKEN` 那一行拿掉，再重新啟動 `wrangler dev`。
+
 - `POST /dev/rooms`：建立房間，body 可帶 `guildId`、`channelId`、`game`，回 `{ code, viewerUrl, hostUrl }`。
 - `POST /dev/rooms/<code>/messages`：以 `{ authorId, name, content, messageId }` 送一則聊天訊息，回 `{ statuses, ignored }`。
 - `GET /dev/rooms/<code>/discord`：列出這個房間原本會送給 Discord 的 reaction 與訊息。
+
+`POST /dev/rooms` 在 Room DO 開房失敗時，會先關掉 D1 裡剛建的那一筆，再回 500 與 `{ "error": "the room could not be opened" }`。
 
 本機的 D1 一開始沒有資料表，沒建好的話 `POST /dev/rooms` 會因為 `no such table: rooms` 回 500。第一次使用前先套用 migration，`--persist-to` 要和 `npx wrangler dev` 用同一個資料夾，否則開發伺服器看不到資料表；每個 persist 資料夾只需要做一次：
 
@@ -442,7 +446,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
    ```
 
    它印出觀眾網址（`/r/<房間碼>`）與主持人網址（多一段 `#host=...`），先不要按 Enter。
-3. 瀏覽器分頁各開一個：觀眾網址看到的只有地圖、排行與即時作答，沒有作答欄、公布解答、交卷、再玩一次；主持人網址則都有。
+3. 瀏覽器分頁各開一個：觀眾網址看到的只有地圖、排行與即時作答，沒有作答欄、公布解答、交卷、再玩一次；主持人網址則都有。主持人頁一打開，網址列的 `#host=...` 就會消失（密鑰改存在這個分頁的 sessionStorage），分享畫面時看不到；重新整理仍是主持人頁，關掉分頁後要用原本的主持人網址再開。
 4. 在終端機按 Enter，答案會依序送出，兩個分頁同時解鎖並顯示作者名稱。在主持人頁自己作答，本場排行顯示「主持人」。
 5. 在主持人頁切換遊戲、交卷、公布解答、重新開始，觀眾頁都會跟著變。重新整理觀眾頁，或停掉再重新啟動 `wrangler dev`，兩個分頁會自動重連並重畫。
 6. 音樂祭的手環圖片在答對（或公布解答）之前，網址 `/festivals/img/<id>.webp?room=<房間碼>` 回 404；答對後才有圖片。`answers.json` 在任何遊戲底下都回 404。
@@ -463,7 +467,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
    DISCORD_GUILD_ID=<測試伺服器 ID>
    ```
 
-   `DISCORD_TOKEN` 一旦不是空字串，Worker 就不再把 REST 呼叫交給 `devRecorder`，而是真的送到 Discord。所以測試用 token 只放測試 application 的，並且確認 `DEV_MODE=1` 只出現在 `.dev.vars`，部署環境不設。
+   `DISCORD_TOKEN` 一旦不是空字串，Worker 就不再把 REST 呼叫交給 `devRecorder`，而是真的送到 Discord，`/dev/*` 路徑也跟著關閉（回 404）。所以測試用 token 只放測試 application 的，並且確認 `DEV_MODE=1` 只出現在 `.dev.vars`，部署環境不設。
 3. 用下面的網址把 bot 邀請進測試伺服器（把 `<APP_ID>` 換成 application ID）。`permissions=68672` 是 View Channel、Send Messages、Add Reactions、Read Message History 四項的總和：
 
    ```

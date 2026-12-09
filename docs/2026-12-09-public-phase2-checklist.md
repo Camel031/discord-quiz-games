@@ -13,6 +13,8 @@
 
 設定步驟不在這裡重複，請照 README 的「接上測試用 Discord application」做到 `node tools/register_commands.mjs` 成功，並照「本機試玩公開房間」的方式啟動 `wrangler dev` 與 cloudflared。下表在測試伺服器裡逐項操作。
 
+`.dev.vars` 有 `DISCORD_TOKEN` 時，Worker 的 `/dev/*` 路徑會自動關閉（一律回 404，`DEV_MODE=1` 也一樣），避免 cloudflared 把帶著真 token 的開發路徑開到公開網址。所以這一部分不能用 `tools/cf_replay.mjs` 或 `POST /dev/rooms` 開房間，一律用 `/start`。
+
 | 項目 | 預期 | 結果 | 備註 |
 |---|---|---|---|
 | `/help` | bot 回覆說明文字 | | |
@@ -21,7 +23,7 @@
 | `/rooms` | 列出剛開的房間 | | |
 | `/host` | 給一個新的主持人連結，原本的主持人分頁變成觀眾 | | |
 | `/start` 之後在頻道打答案 | 觀眾頁即時解鎖；對應訊息出現 ✅、😭、❌ 的 reaction | | |
-| 全部解鎖 | 頻道出現 `Everything unlocked! Final standings:`（可先用主持人頁解鎖到只剩一個，再用頻道答案收尾） | | |
+| 全部解鎖（選做） | 頻道出現 `Everything unlocked! Final standings:` | | 已由自動測試涵蓋：`tests/worker/room.test.js` 的 `final standings are posted once per completed game` 檢查這行訊息。現場要先在主持人頁打 105 到 142 個答案（各遊戲總數減一），又沒有答案清單可照著打，所以現場可以略過 |
 | `/end` | 頻道貼出成績，觀眾頁顯示房間已結束 | | |
 | `/end` 之後 | bot 在 Discord 顯示離線 | | |
 
@@ -125,6 +127,7 @@ npx wrangler secret put DISCORD_APP_ID
 
 準備：
 
+- 先確認 Cloudflare 帳號的方案。設計文件 9.8 的月費估計假設是 Workers Paid 方案。如果是 Free 方案，Gateway Durable Object 連續好幾個小時留在記憶體，可能把當天的 Durable Object duration 額度用完，之後的斷線、連不回看起來會像 Gateway 不穩定，其實是額度問題。開始 24 小時觀察之前，先到 Cloudflare 官方文件查目前方案的額度。
 - 另開一個終端機，把 log 存成檔案，不要只看畫面：
 
   ```powershell
