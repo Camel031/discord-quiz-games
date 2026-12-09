@@ -387,11 +387,14 @@ describe('room durable object', () => {
     const { summary } = await stub.end('host');
     expect(summary.games.map((g) => g.key)).toEqual(GAME_KEYS);
     // The host's guess counts as unlocked but is not in the per-user tally.
-    expect(summary.games[0]).toMatchObject({
-      key: 'universities', title: '全台大專校院', found: 2, total: 139,
-      top: [{ userId: 'u1', name: 'alice', points: 1, correct: 1, attempts: 1 }],
-    });
-    expect(await nextMessage(viewer, (m) => m.type === 'ended')).toEqual({ type: 'ended', summary });
+    expect(summary.games[0]).toMatchObject({ key: 'universities', title: '全台大專校院', found: 2, total: 139 });
+    // Only what the summary text and the page show: no Discord user ID reaches the viewers.
+    expect(summary.games[0].top).toEqual([{ name: 'alice', points: 1, correct: 1, attempts: 1 }]);
+    const ended = await nextMessage(viewer, (m) => m.type === 'ended');
+    expect(ended).toEqual({ type: 'ended', summary });
+    expect(JSON.stringify(ended)).not.toMatch(/userId|"u1"/);
+    const stored = await runInDurableObject(stub, (instance, state) => state.storage.kv.get('summary'));
+    expect(JSON.stringify(stored)).not.toMatch(/userId|"u1"/);
     expect((await closed(viewer)).code).toBe(4004);
     expect((await closed(host)).code).toBe(4004);
 
@@ -401,6 +404,24 @@ describe('room durable object', () => {
     expect(await chat('m2', '清大')).toEqual({ statuses: [], ignored: 'not-open' });
     const late = await connect(stub);
     expect((await closed(late)).code).toBe(4004);
+  });
+
+  it('a long summary is posted in parts that each fit in a Discord message', async () => {
+    const { stub, channelId } = await openTestRoom('long-summary');
+    // Ten players with long names in every game.
+    await runInDurableObject(stub, (instance, state) => {
+      for (const key of GAME_KEYS) {
+        instance.tally[key] = Object.fromEntries(Array.from({ length: 10 }, (_, i) => [
+          `${key}-${i}`, { name: `${i}${'名'.repeat(60)}`, points: 500 - i, correct: 100, attempts: 900, repeats: 0 },
+        ]));
+      }
+      saveRoom(state.storage.kv, { tally: instance.tally });
+    });
+    await stub.end('host');
+    const posts = discordCalls('postMessage', channelId).map((call) => call.args[1]);
+    expect(posts).toHaveLength(GAME_KEYS.length);
+    expect(posts[0].startsWith('Room ended. Results:\n')).toBe(true);
+    for (const text of posts) expect(text.length).toBeLessThanOrEqual(2000);
   });
 
   it('an end that fails in D1 is finished by a retry that tells nobody twice', async () => {

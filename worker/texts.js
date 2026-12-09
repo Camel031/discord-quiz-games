@@ -12,11 +12,18 @@ export const GAME_LABELS = {
 
 export const FINAL_STANDINGS = 'Everything unlocked! Final standings:\n';
 
+// Discord rejects a message over 2000 characters. With names cut to 32, a leaderboard of 10
+// players (and 10 repeaters) or one game's part of the summary stays far below it.
+const MESSAGE_MAX_CHARS = 2000;
+const NAME_MAX_CHARS = 32;
+const SUMMARY_HEADER = 'Room ended. Results:';
+
 const gameLabel = (game) => GAME_LABELS[game] ?? game;
 
-/** Backticks in a name would break out of the code block. */
+/** Backticks in a name would break out of the code block; long names are cut to 32 characters. */
 export function safeName(name) {
-  return name.replaceAll('`', "'");
+  const chars = [...name.replaceAll('`', "'")];
+  return chars.length > NAME_MAX_CHARS ? `${chars.slice(0, NAME_MAX_CHARS - 1).join('')}…` : chars.join('');
 }
 
 /** A header followed by a code block with one line per player. */
@@ -47,14 +54,17 @@ export function leaderboardText(game, tally, progress, n = 10) {
 }
 
 /**
- * The text posted when a room ends. summary is { games: [{ key, title, found, total, top }] }
+ * The messages posted when a room ends. summary is { games: [{ key, title, found, total, top }] }
  * where top holds the ranking rows ({ name, points, correct, attempts }) of that game. The
- * header uses title, or the game's label when there is none.
+ * header uses title, or the game's label when there is none. One message when it fits in
+ * Discord's limit, otherwise one per game.
  */
-export function roomSummaryText({ games }) {
+export function roomSummaryMessages({ games }) {
   const sections = games.map(({ key, title, found, total, top }) => {
     const header = `${title || gameLabel(key)} leaderboard (unlocked ${found}/${total})`;
     return rankingText(header, top);
   });
-  return ['Room ended. Results:', ...sections].join('\n');
+  const whole = [SUMMARY_HEADER, ...sections].join('\n');
+  if (whole.length <= MESSAGE_MAX_CHARS) return [whole];
+  return [`${SUMMARY_HEADER}\n${sections[0]}`, ...sections.slice(1)];
 }

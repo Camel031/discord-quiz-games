@@ -1,12 +1,23 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  safeName, rankingText, GAME_LABELS, leaderboardText, FINAL_STANDINGS, roomSummaryText,
+  safeName, rankingText, GAME_LABELS, leaderboardText, FINAL_STANDINGS, roomSummaryMessages,
 } from '../../worker/texts.js';
 import { recordGuess } from '../../worker/tally.js';
 
+const DISCORD_MAX = 2000;
+
 test('safeName replaces backticks', () => {
   assert.equal(safeName('A`b'), "A'b");
+});
+
+test('safeName shortens names over 32 characters with an ellipsis', () => {
+  assert.equal(safeName('x'.repeat(32)), 'x'.repeat(32));
+  assert.equal(safeName('x'.repeat(40)), `${'x'.repeat(31)}…`);
+  // Characters, not UTF-16 units: an emoji is never cut in half.
+  const short = safeName('😀'.repeat(40));
+  assert.equal([...short].length, 32);
+  assert.equal(short, `${'😀'.repeat(31)}…`);
 });
 
 test('rankingText with no rows', () => {
@@ -73,17 +84,51 @@ test('leaderboardText skips the repeats section when nobody repeated', () => {
   assert.equal(leaderboardText('livehouses', {}, [0, 5]), 'Taiwan live houses leaderboard (unlocked 0/5)\nNo correct answers yet.');
 });
 
-test('roomSummaryText lists each game with its top players', () => {
+test('roomSummaryMessages lists each game with its top players in one message', () => {
   const summary = {
     games: [
       { key: 'universities', title: 'Uni title', found: 7, total: 20, top: [{ name: 'A', points: 3, correct: 3, attempts: 4 }] },
       { key: 'festivals', found: 0, total: 5, top: [] },
     ],
   };
-  assert.equal(
-    roomSummaryText(summary),
+  assert.deepEqual(roomSummaryMessages(summary), [
     'Room ended. Results:\n'
       + 'Uni title leaderboard (unlocked 7/20)\n```\n 1. A  3 pts  (3 correct / 4 tries)\n```\n'
       + 'Taiwan music festivals leaderboard (unlocked 0/5)\nNo correct answers yet.',
-  );
+  ]);
+});
+
+test('a long summary is split into one message per game, each within the Discord limit', () => {
+  const top = Array.from({ length: 10 }, (_, i) => ({
+    name: `${i}${'長'.repeat(99)}`, points: 99999, correct: 99999, attempts: 999999,
+  }));
+  const summary = {
+    games: [
+      { key: 'universities', title: '全台大專校院', found: 139, total: 139, top },
+      { key: 'livehouses', title: '全台 Live House', found: 50, total: 105, top },
+      { key: 'festivals', title: '台灣音樂祭', found: 9, total: 142, top },
+    ],
+  };
+  const messages = roomSummaryMessages(summary);
+  assert.equal(messages.length, 3);
+  assert.ok(messages[0].startsWith('Room ended. Results:\n全台大專校院 leaderboard (unlocked 139/139)\n'));
+  assert.ok(messages[1].startsWith('全台 Live House leaderboard (unlocked 50/105)\n'));
+  assert.ok(messages[2].startsWith('台灣音樂祭 leaderboard (unlocked 9/142)\n'));
+  for (const message of messages) {
+    assert.ok(message.length <= DISCORD_MAX, `${message.length} characters`);
+    assert.ok(message.includes(`${'長'.repeat(30)}…`));
+    assert.ok(!message.includes('長'.repeat(32)));
+  }
+});
+
+test('final standings with long names stay within the Discord limit', () => {
+  const tally = {};
+  for (let i = 0; i < 10; i += 1) {
+    const name = `${i}${'x'.repeat(200)}`;
+    recordGuess(tally, 'universities', `p${i}`, name, { gained: 99999, status: 'correct' });
+    recordGuess(tally, 'universities', `r${i}`, `r${name}`, { gained: 0, status: 'already' });
+  }
+  const text = FINAL_STANDINGS + leaderboardText('universities', tally, [139, 139]);
+  assert.ok(text.length <= DISCORD_MAX, `${text.length} characters`);
+  assert.ok(!text.includes('x'.repeat(32)));
 });

@@ -21,7 +21,7 @@ import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady }
 import { closeRoom, hashSecret, newHostSecret } from './registry.js';
 import { loadRoom, saveRoom } from './roomstore.js';
 import { recordGuess, topPlayers } from './tally.js';
-import { FINAL_STANDINGS, leaderboardText, roomSummaryText } from './texts.js';
+import { FINAL_STANDINGS, leaderboardText, roomSummaryMessages } from './texts.js';
 
 const HOST_NAME = '主持人';
 
@@ -41,6 +41,10 @@ const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions']
 const CHANNEL_METHODS = ['addReaction', 'postMessage'];
 
 const encoder = new TextEncoder();
+
+// The summary goes to every viewer and is stored, so its rows keep only what the end text and the
+// page show; Discord user IDs stay in the tally.
+const summaryRow = ({ name, points, correct, attempts }) => ({ name, points, correct, attempts });
 
 function closeSocket(ws, code, reason) {
   try {
@@ -194,7 +198,7 @@ export class RoomDO extends DurableObject {
         title,
         found: games[key].foundCounted,
         total: this.totals[key],
-        top: topPlayers(this.tally, key, SUMMARY_TOP),
+        top: topPlayers(this.tally, key, SUMMARY_TOP).map(summaryRow),
       })),
     };
   }
@@ -338,7 +342,8 @@ export class RoomDO extends DurableObject {
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary });
     this.#broadcast({ type: 'ended', summary });
     for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
-    await getDiscord(this.env).postMessage(this.meta.channelId, roomSummaryText(summary));
+    const discord = getDiscord(this.env);
+    for (const text of roomSummaryMessages(summary)) await discord.postMessage(this.meta.channelId, text);
   }
 
   info() {
