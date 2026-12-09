@@ -121,3 +121,32 @@ test('getDiscord returns the dev recorder without a token', () => {
   assert.equal(getDiscord({}), devRecorder);
   assert.notEqual(getDiscord({ DISCORD_TOKEN: 't', DISCORD_APP_ID: 'a' }), devRecorder);
 });
+
+test('webhook failures never log the interaction token', async () => {
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => logged.push(a.join(' '));
+  try {
+    const failing = createDiscordClient({
+      token: 't',
+      appId: 'app',
+      fetchImpl: async () => new Response('{}', { status: 500 }),
+    });
+    await failing.editOriginal('SECRET-INTERACTION-TOKEN', { content: 'x' });
+    const throwing = createDiscordClient({
+      token: 't',
+      appId: 'app',
+      fetchImpl: async () => {
+        throw new Error('boom');
+      },
+    });
+    const result = await throwing.followUp('SECRET-INTERACTION-TOKEN', { content: 'x' });
+    assert.deepEqual(result, { ok: false, status: 0 });
+  } finally {
+    console.error = orig;
+  }
+  assert.equal(logged.length, 2);
+  for (const line of logged) assert.ok(!line.includes('SECRET-INTERACTION-TOKEN'));
+  assert.match(logged[0], /\/webhooks\/app\/:token\/messages\/@original/);
+  assert.match(logged[1], /\/webhooks\/app\/:token/);
+});

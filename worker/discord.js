@@ -6,6 +6,11 @@ export const USER_AGENT = 'DiscordBot (https://github.com/Camel031/discord-quiz-
 
 const NO_MENTIONS = { parse: [] };
 
+// Webhook routes carry the interaction token in the path; keep it out of logs.
+function redactPath(path) {
+  return path.replace(/^(\/webhooks\/[^/]+)\/[^/]+/, '$1/:token');
+}
+
 export function createDiscordClient({ token, appId, fetchImpl = fetch }) {
   async function request(method, path, body) {
     const headers = { Authorization: `Bot ${token}`, 'User-Agent': USER_AGENT };
@@ -18,7 +23,7 @@ export function createDiscordClient({ token, appId, fetchImpl = fetch }) {
     try {
       res = await fetchImpl(`${API_BASE}${path}`, init);
     } catch {
-      console.error(`discord ${method} ${path} network error`);
+      console.error(`discord ${method} ${redactPath(path)} network error`);
       return { ok: false, status: 0 };
     }
     if (res.ok) {
@@ -41,7 +46,7 @@ export function createDiscordClient({ token, appId, fetchImpl = fetch }) {
         result.blocked = true;
       }
     }
-    console.error(`discord ${method} ${path} failed with status ${res.status}`);
+    console.error(`discord ${method} ${redactPath(path)} failed with status ${res.status}`);
     return result;
   }
 
