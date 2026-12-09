@@ -1,3 +1,425 @@
 import { DurableObject } from 'cloudflare:workers';
+import { createLocalRoom } from '../games/shared/localroom.js';
+import { handleChat } from './chat.js';
+import { devRecorder, getDiscord } from './discord.js';
+import { GAMES, GAME_KEYS, gameByKey } from './games.js';
+import {
+  HOST_COMMANDS_PER_SECOND,
+  IDLE_MS,
+  LIFETIME_MS,
+  MAX_VIEWERS_PER_ROOM,
+  PLAYER_MESSAGE_LIMIT,
+  PLAYER_MESSAGE_WINDOW_MS,
+  REACTION_BLOCK_MS,
+  RECENT_MESSAGE_IDS,
+  RESYNC_MIN_MS,
+} from './limits.js';
+import { parseClientMessage, snapshotMessage } from './protocol.js';
+import { createWindowLimiter } from './ratelimit.js';
+import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady } from './reactions.js';
+import { closeRoom, hashSecret, newHostSecret } from './registry.js';
+import { loadRoom, saveRoom } from './roomstore.js';
+import { recordGuess, topPlayers } from './tally.js';
+import { FINAL_STANDINGS, leaderboardText, roomSummaryText } from './texts.js';
 
-export class RoomDO extends DurableObject {}
+const HOST_NAME = '主持人';
+
+const PING = '{"type":"ping"}';
+const PONG = '{"type":"pong"}';
+const SUMMARY_TOP = 10;
+
+// WebSocket close codes from the plan's Global Constraints.
+const ROOM_FULL = 4001;
+const BAD_HOST = 4003;
+const ROOM_GONE = 4004;
+const POLICY = 1008;
+
+// Every stored part of an open room; summary exists only once it has ended.
+const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions'];
+// Recorder calls whose first argument is a channel ID.
+const CHANNEL_METHODS = ['addReaction', 'postMessage'];
+
+const encoder = new TextEncoder();
+
+function closeSocket(ws, code, reason) {
+  try {
+    ws.close(code, reason);
+  } catch (err) {
+    console.error(`[room] closing a socket with ${code} failed`, err);
+  }
+}
+
+function sendText(ws, text) {
+  try {
+    ws.send(text);
+  } catch (err) {
+    console.error('[room] sending to a socket failed', err);
+  }
+}
+
+const sendJson = (ws, message) => sendText(ws, JSON.stringify(message));
+
+/**
+ * One public room, named roomName(guildId, channelId). It wraps a LocalRoom, talks to browsers
+ * over hibernatable WebSockets and keeps everything in ctx.storage.kv, so an evicted object
+ * comes back as the same room. Only the rate limiters live in memory alone.
+ */
+export class RoomDO extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.chatLimiter = createWindowLimiter({ limit: PLAYER_MESSAGE_LIMIT, windowMs: PLAYER_MESSAGE_WINDOW_MS });
+    this.hostLimiter = createWindowLimiter({ limit: HOST_COMMANDS_PER_SECOND, windowMs: 1000 });
+    this.ending = null; // the end() in progress, if any
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
+    ctx.blockConcurrencyWhile(async () => this.#load());
+  }
+
+  #load() {
+    const record = loadRoom(this.ctx.storage.kv);
+    this.meta = record?.meta ?? null;
+    this.tally = record?.tally ?? {};
+    this.recent = record?.recent ?? [];
+    this.announced = record?.announced ?? [];
+    this.reactions = record?.reactions ?? null;
+    this.summary = record?.summary ?? null;
+    this.room = null; // non-null exactly while the room is open
+    if (record?.room && this.meta.endedAt === null) {
+      this.room = this.#buildRoom(record.room.current);
+      this.room.restore(record.room);
+    }
+  }
+
+  #buildRoom(current) {
+    const room = createLocalRoom({
+      current,
+      now: Date.now,
+      hostName: HOST_NAME,
+      revealItem: (key, item) => this.#revealItem(key, item),
+    });
+    for (const { key, rules, answers } of GAMES) room.add({ key, rules, answers });
+    // Every game is blank here, so these snapshots are cheap; totals never change.
+    this.totals = Object.fromEntries(GAME_KEYS.map((key) => [key, room.snapshot(key).total]));
+    room.subscribe((event) => this.#onRoomEvent(event));
+    return room;
+  }
+
+  // Band images are served by the worker only after it asks this room (canShowImage).
+  #revealItem(key, item) {
+    if (key !== 'festivals' || !item.image) return item;
+    return { ...item, image: `img/${item.id}.webp?room=${this.meta.code}` };
+  }
+
+  #onRoomEvent(event) {
+    if (event.kind === 'reset') this.announced = this.announced.filter((key) => key !== event.game);
+    this.#broadcast(event);
+  }
+
+  #isOpen() {
+    return this.room !== null && this.ending === null;
+  }
+
+  #save(parts) {
+    const record = {};
+    for (const part of parts) record[part] = part === 'room' ? this.room.exportState() : this[part];
+    saveRoom(this.ctx.storage.kv, record);
+  }
+
+  #sockets(roles) {
+    return this.ctx.getWebSockets().filter((ws) => roles.includes(ws.deserializeAttachment()?.role));
+  }
+
+  #broadcast(message) {
+    const text = JSON.stringify(message);
+    for (const ws of this.#sockets(['viewer', 'host'])) sendText(ws, text);
+  }
+
+  #foundCounts() {
+    const { games } = this.room.exportState();
+    return Object.fromEntries(GAME_KEYS.map((key) => [key, games[key].foundCounted]));
+  }
+
+  // The alarm wakes the room at the earliest of its lifetime end, its idle end and the next reaction.
+  async #scheduleAlarm(now) {
+    if (!this.#isOpen()) return;
+    const times = [this.meta.createdAt + LIFETIME_MS, this.meta.lastActivityAt + IDLE_MS];
+    if (this.reactions.items.length > 0) {
+      // Look ahead on a copy: takeReady changes the queue it is given.
+      const { ready, nextAt } = takeReady(structuredClone(this.reactions), now);
+      times.push(ready.length > 0 ? now : nextAt);
+    }
+    await this.ctx.storage.setAlarm(Math.min(...times));
+  }
+
+  // Send the reactions the queue allows now. The queue is saved before sending, so a crash
+  // can lose a reaction but never send one twice.
+  async #flushReactions(now) {
+    if (!this.#isOpen()) return;
+    const { ready } = takeReady(this.reactions, now);
+    if (ready.length === 0) return;
+    this.#save(['reactions']);
+    const discord = getDiscord(this.env);
+    for (const [i, item] of ready.entries()) {
+      const res = await discord.addReaction(item.channelId, item.messageId, REACTIONS[item.status]);
+      // Any other failure (logged by the client) drops only this reaction.
+      if (res.ok || (!res.blocked && res.retryAfterMs === undefined)) continue;
+      if (!this.#isOpen()) return;
+      const at = Date.now();
+      if (res.blocked) {
+        blockFor(this.reactions, at, REACTION_BLOCK_MS);
+      } else {
+        // Put this reaction and the ones not tried yet back in front, in order.
+        for (const left of ready.slice(i).reverse()) retryLater(this.reactions, left, at, res.retryAfterMs);
+      }
+      this.#save(['reactions']);
+      return;
+    }
+  }
+
+  #remember(messageId) {
+    this.recent.push(messageId);
+    if (this.recent.length > RECENT_MESSAGE_IDS) this.recent.splice(0, this.recent.length - RECENT_MESSAGE_IDS);
+  }
+
+  #summary() {
+    const { games } = this.room.exportState();
+    return {
+      games: GAMES.map(({ key, title }) => ({
+        key,
+        title,
+        found: games[key].foundCounted,
+        total: this.totals[key],
+        top: topPlayers(this.tally, key, SUMMARY_TOP),
+      })),
+    };
+  }
+
+  async #runCommand({ action, game, item, text }) {
+    if (!this.#isOpen()) throw new Error('room is not open');
+    if (game !== undefined && !gameByKey(game)) throw new Error(`unknown game: ${game}`);
+    const result = this.room.command({ action, game, item, text });
+    const now = Date.now();
+    this.meta.lastActivityAt = now;
+    this.#save(['meta', 'room', 'announced']);
+    await this.#scheduleAlarm(now);
+    return result ?? null;
+  }
+
+  async #isHostToken(token) {
+    if (typeof token !== 'string') return false;
+    const given = encoder.encode(await hashSecret(token));
+    const expected = encoder.encode(this.meta.hostHash);
+    return given.byteLength === expected.byteLength && crypto.subtle.timingSafeEqual(given, expected);
+  }
+
+  async open({ code, guildId, channelId, hostUserId, game, now }) {
+    const current = game ?? GAME_KEYS[0];
+    if (!gameByKey(current)) throw new Error(`unknown game: ${current}`);
+    const hostSecret = newHostSecret();
+    const hostHash = await hashSecret(hostSecret);
+    if (this.room !== null) throw new Error('room is already open');
+    if (this.meta !== null) {
+      // The last room in this channel ended: start over (deleteAll also drops the alarm).
+      await this.ctx.storage.deleteAll();
+      if (this.room !== null) throw new Error('room is already open');
+    }
+    this.meta = {
+      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now, endedAt: null, endReason: null,
+    };
+    this.tally = {};
+    this.recent = [];
+    this.announced = [];
+    this.reactions = newReactionQueue(now);
+    this.summary = null;
+    this.room = this.#buildRoom(current);
+    this.#save(OPEN_PARTS);
+    await this.#scheduleAlarm(now);
+    return { hostSecret };
+  }
+
+  async chatMessage({ messageId, guildId, channelId, authorId, name, content }) {
+    // A message from another channel was routed here by mistake; it is not for this room.
+    if (!this.#isOpen() || guildId !== this.meta.guildId || channelId !== this.meta.channelId) {
+      return { statuses: [], ignored: 'not-open' };
+    }
+    if (this.recent.includes(messageId)) return { statuses: [], ignored: 'duplicate' };
+    const now = Date.now();
+    this.#remember(messageId);
+    if (!this.chatLimiter.allow(authorId, now)) {
+      // Remembered as well, so a replay after a gateway resume stays ignored.
+      this.#save(['recent']);
+      return { statuses: [], ignored: 'rate' };
+    }
+
+    const game = this.room.current;
+    const { guesses, statuses, completed } = await handleChat(this.room, { authorId, name, content });
+    for (const { result } of guesses) recordGuess(this.tally, result.game, authorId, name, result);
+    enqueue(this.reactions, statuses.map((status) => ({ channelId, messageId, status })));
+    const announce = completed && !this.announced.includes(game);
+    if (announce) this.announced.push(game);
+    this.meta.lastActivityAt = now;
+    this.#save(OPEN_PARTS);
+
+    await this.#flushReactions(now);
+    if (announce) {
+      const { found, total } = guesses.findLast(({ result }) => result.status === 'correct').result;
+      await getDiscord(this.env).postMessage(channelId, FINAL_STANDINGS + leaderboardText(game, this.tally, [found, total]));
+    }
+    await this.#scheduleAlarm(now);
+    return { statuses, ignored: null };
+  }
+
+  /** A host command from a slash command; the same path as a host page's cmd. */
+  async hostCommand(cmd) {
+    return this.#runCommand(cmd);
+  }
+
+  async rotateHostSecret() {
+    const hostSecret = newHostSecret();
+    const hostHash = await hashSecret(hostSecret);
+    if (!this.#isOpen()) throw new Error('room is not open');
+    this.meta.hostHash = hostHash;
+    this.#save(['meta']);
+    for (const ws of this.#sockets(['host'])) closeSocket(ws, BAD_HOST, 'host token replaced');
+    return { hostSecret };
+  }
+
+  async end(reason) {
+    if (this.summary !== null) return { summary: this.summary };
+    if (this.ending !== null) return this.ending;
+    if (!this.#isOpen()) throw new Error('room is not open');
+    this.ending = this.#finish(reason).finally(() => {
+      this.ending = null;
+    });
+    return this.ending;
+  }
+
+  async #finish(reason) {
+    const now = Date.now();
+    const summary = this.#summary();
+    this.#broadcast({ type: 'ended', summary });
+    for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
+    await getDiscord(this.env).postMessage(this.meta.channelId, roomSummaryText(summary));
+    await closeRoom(this.env.DB, this.meta.code, now);
+    await this.ctx.storage.deleteAll();
+    this.meta = { ...this.meta, endedAt: now, endReason: reason };
+    this.summary = summary;
+    this.room = null;
+    this.tally = {};
+    this.recent = [];
+    this.announced = [];
+    this.reactions = null;
+    saveRoom(this.ctx.storage.kv, { meta: this.meta, summary });
+    return { summary };
+  }
+
+  info() {
+    const open = this.#isOpen();
+    let found = {};
+    if (open) found = this.#foundCounts();
+    else if (this.summary !== null) found = Object.fromEntries(this.summary.games.map((g) => [g.key, g.found]));
+    return {
+      code: this.meta?.code ?? null,
+      current: open ? this.room.current : null,
+      viewers: this.#sockets(['viewer']).length,
+      open,
+      found,
+    };
+  }
+
+  canShowImage(gameKey, id) {
+    if (!this.#isOpen() || !gameByKey(gameKey)) return false;
+    const state = this.room.exportState().games[gameKey];
+    return state.found.some(([foundId]) => foundId === id) || (state.revealed && state.missed.some((item) => item.id === id));
+  }
+
+  devDiscordLog() {
+    if (this.env.DEV_MODE !== '1') throw new Error('dev mode is off');
+    const channelId = this.meta?.channelId;
+    return devRecorder.calls.filter((call) => CHANNEL_METHODS.includes(call.method) && call.args[0] === channelId);
+  }
+
+  async alarm() {
+    if (!this.#isOpen()) return;
+    const now = Date.now();
+    if (now >= this.meta.createdAt + LIFETIME_MS) {
+      await this.end('lifetime');
+    } else if (now >= this.meta.lastActivityAt + IDLE_MS) {
+      await this.end('idle');
+    } else {
+      await this.#flushReactions(now);
+      await this.#scheduleAlarm(now);
+    }
+  }
+
+  async fetch(request) {
+    if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
+      return new Response('Expected a WebSocket upgrade', { status: 426 });
+    }
+    const pair = new WebSocketPair();
+    const [client, server] = [pair[0], pair[1]];
+    if (!this.#isOpen() || this.ctx.getWebSockets().length >= MAX_VIEWERS_PER_ROOM) {
+      server.accept();
+      if (this.#isOpen()) closeSocket(server, ROOM_FULL, 'room is full');
+      else closeSocket(server, ROOM_GONE, 'room is not open');
+    } else {
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment({ role: 'pending' });
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws, message) {
+    const msg = parseClientMessage(message);
+    if (msg === null) return closeSocket(ws, POLICY, 'bad message');
+    if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
+    const attachment = ws.deserializeAttachment() ?? { role: 'pending' };
+    if (attachment.role === 'pending') {
+      if (msg.type !== 'hello') return closeSocket(ws, POLICY, 'hello first');
+      return this.#hello(ws, msg);
+    }
+    if (msg.type === 'ping') return sendText(ws, PONG);
+    if (msg.type === 'resync') return this.#resync(ws, attachment);
+    if (msg.type === 'cmd') return this.#command(ws, attachment, msg);
+    return closeSocket(ws, POLICY, 'hello was already sent');
+  }
+
+  webSocketClose(ws) {
+    // Answer the browser's close frame; this runtime does not do it by itself.
+    if (ws.readyState !== WebSocket.CLOSED) closeSocket(ws, 1000, 'closed');
+  }
+
+  webSocketError(ws, error) {
+    console.error('[room] socket error', error);
+  }
+
+  async #hello(ws, msg) {
+    if (msg.role === 'host' && !(await this.#isHostToken(msg.token))) {
+      sendJson(ws, { type: 'error', message: 'bad host token' });
+      return closeSocket(ws, BAD_HOST, 'bad host token');
+    }
+    if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
+    ws.serializeAttachment({ role: msg.role, resyncAt: 0 });
+    return sendJson(ws, snapshotMessage(this.room, this.meta, Date.now()));
+  }
+
+  #resync(ws, attachment) {
+    const now = Date.now();
+    if (now - attachment.resyncAt < RESYNC_MIN_MS) return;
+    ws.serializeAttachment({ ...attachment, resyncAt: now });
+    sendJson(ws, snapshotMessage(this.room, this.meta, now));
+  }
+
+  async #command(ws, attachment, msg) {
+    if (attachment.role !== 'host') return closeSocket(ws, POLICY, 'viewers cannot send commands');
+    if (!this.hostLimiter.allow('host', Date.now())) {
+      return sendJson(ws, { type: 'error', id: msg.id, message: 'too many commands' });
+    }
+    try {
+      const result = await this.#runCommand(msg);
+      sendJson(ws, { type: 'result', id: msg.id, result });
+    } catch (err) {
+      console.error(`[room] host command ${msg.action} failed`, err);
+      sendJson(ws, { type: 'error', id: msg.id, message: err.message });
+    }
+  }
+}

@@ -1,0 +1,424 @@
+import { env } from 'cloudflare:workers';
+import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { devRecorder } from '../../worker/discord.js';
+import { GAME_KEYS, gameByKey } from '../../worker/games.js';
+import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BURST } from '../../worker/limits.js';
+import { openRoom, roomName } from '../../worker/registry.js';
+import { saveRoom } from '../../worker/roomstore.js';
+import { FINAL_STANDINGS } from '../../worker/texts.js';
+import { applySchema } from './helpers.js';
+
+const WAIT_MS = 3000;
+const SECRET = /^[A-Za-z0-9_-]{43}$/;
+
+beforeAll(() => applySchema(env.DB));
+beforeEach(() => devRecorder.clear());
+
+/** Register a room in D1 and open its Durable Object; every test passes its own name. */
+async function openTestRoom(name, game = 'universities') {
+  const guildId = `guild-${name}`;
+  const channelId = `channel-${name}`;
+  const hostUserId = 'host-1';
+  const now = Date.now();
+  const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId, now });
+  const stub = env.ROOM.getByName(roomName(guildId, channelId));
+  const openArgs = { code, guildId, channelId, hostUserId, game, now };
+  const { hostSecret } = await stub.open(openArgs);
+  const chat = (messageId, content, authorId = 'u1', name = 'alice') =>
+    stub.chatMessage({ messageId, guildId, channelId, authorId, name, content });
+  return { stub, code, guildId, channelId, hostSecret, openArgs, chat };
+}
+
+/** A browser-side socket that keeps every message it receives and its close event. */
+async function connect(stub) {
+  const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket' } });
+  expect(res.status).toBe(101);
+  const ws = res.webSocket;
+  expect(ws).toBeTruthy();
+  const client = { ws, messages: [], closed: null, waiters: new Set() };
+  const notify = () => {
+    for (const waiter of [...client.waiters]) waiter();
+  };
+  ws.addEventListener('message', (event) => {
+    client.messages.push(JSON.parse(event.data));
+    notify();
+  });
+  ws.addEventListener('close', (event) => {
+    client.closed = { code: event.code, reason: event.reason };
+    notify();
+  });
+  ws.accept();
+  return client;
+}
+
+function until(client, check, label) {
+  return new Promise((resolve, reject) => {
+    let timer = null;
+    const attempt = () => {
+      const value = check();
+      if (!value) return;
+      clearTimeout(timer);
+      client.waiters.delete(attempt);
+      resolve(value);
+    };
+    timer = setTimeout(() => {
+      client.waiters.delete(attempt);
+      reject(new Error(`timed out waiting for ${label}`));
+    }, WAIT_MS);
+    client.waiters.add(attempt);
+    attempt();
+  });
+}
+
+/** Poll check until it returns something truthy, for state that changes without a socket event. */
+async function waitFor(check) {
+  const deadline = Date.now() + WAIT_MS;
+  for (;;) {
+    const value = check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error('timed out waiting for a condition');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
+
+const send = (client, value) => client.ws.send(JSON.stringify(value));
+const nextMessage = (client, predicate, from = 0) =>
+  until(client, () => client.messages.slice(from).find(predicate), 'a message');
+const closed = (client) => until(client, () => client.closed, 'the socket to close');
+
+async function hello(client, role, token) {
+  const from = client.messages.length;
+  send(client, token === undefined ? { type: 'hello', role } : { type: 'hello', role, token });
+  return nextMessage(client, (m) => m.type === 'snapshot', from);
+}
+
+const discordCalls = (method, channelId) =>
+  devRecorder.calls.filter((call) => call.method === method && call.args[0] === channelId);
+
+describe('room durable object', () => {
+  it('open returns a host secret once', async () => {
+    const { stub, hostSecret, openArgs } = await openTestRoom('open-once');
+    expect(hostSecret).toMatch(SECRET);
+    // Not expect(...).rejects: probing the RPC promise's properties leaves pipelined calls that reject unhandled.
+    const error = await stub.open(openArgs).then(() => null, (err) => err);
+    expect(error?.message).toMatch(/already open/);
+  });
+
+  it('viewers get a snapshot of every game', async () => {
+    const { stub, code } = await openTestRoom('viewer-snapshot');
+    const viewer = await connect(stub);
+    const snapshot = await hello(viewer, 'viewer');
+    expect(Object.keys(snapshot.games).sort()).toEqual(['festivals', 'livehouses', 'universities']);
+    expect(snapshot.room).toMatchObject({ code, current: 'universities', games: GAME_KEYS, ended: false });
+    expect(snapshot.games.universities.seq).toBe(snapshot.seq);
+  });
+
+  it('host commands reach the viewers', async () => {
+    const { stub, hostSecret } = await openTestRoom('host-commands');
+    const host = await connect(stub);
+    await hello(host, 'host', hostSecret);
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    send(host, { type: 'cmd', id: 'c1', action: 'guess', text: '臺大' });
+    const result = await nextMessage(host, (m) => m.type === 'result' && m.id === 'c1');
+    expect(result.result).toMatchObject({ status: 'correct', gained: 1, found: 1 });
+    const found = await nextMessage(viewer, (m) => m.type === 'event' && m.kind === 'found');
+    expect(found.entry.who).toBe('主持人');
+    expect((await stub.info()).found.universities).toBe(1);
+  });
+
+  it('a host may send five commands a second', async () => {
+    const { stub, hostSecret } = await openTestRoom('host-rate');
+    const host = await connect(stub);
+    await hello(host, 'host', hostSecret);
+    for (let i = 0; i <= HOST_COMMANDS_PER_SECOND; i += 1) send(host, { type: 'cmd', id: `c${i}`, action: 'start' });
+    const last = `c${HOST_COMMANDS_PER_SECOND}`;
+    expect(await nextMessage(host, (m) => m.id === last)).toEqual({ type: 'error', id: last, message: 'too many commands' });
+    expect(host.messages.filter((m) => m.type === 'result')).toHaveLength(HOST_COMMANDS_PER_SECOND);
+  });
+
+  it('viewer commands close the connection', async () => {
+    const { stub } = await openTestRoom('viewer-cmd');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    send(viewer, { type: 'cmd', id: 'c1', action: 'reveal' });
+    expect((await closed(viewer)).code).toBe(1008);
+    const other = await connect(stub);
+    expect((await hello(other, 'viewer')).games.universities.revealed).toBe(false);
+  });
+
+  it('a connection says hello first and speaks the protocol', async () => {
+    const { stub } = await openTestRoom('protocol');
+    const early = await connect(stub);
+    send(early, { type: 'resync' });
+    expect((await closed(early)).code).toBe(1008);
+    const junk = await connect(stub);
+    await hello(junk, 'viewer');
+    junk.ws.send('not json');
+    expect((await closed(junk)).code).toBe(1008);
+  });
+
+  it('pings get pongs and resyncs are throttled', async () => {
+    const { stub } = await openTestRoom('resync');
+    const viewer = await connect(stub);
+    viewer.ws.send('{"type":"ping"}');
+    await nextMessage(viewer, (m) => m.type === 'pong');
+    await hello(viewer, 'viewer');
+    send(viewer, { type: 'resync' });
+    send(viewer, { type: 'resync' });
+    viewer.ws.send('{ "type": "ping" }'); // not the auto-response text, so the room answers it in order
+    const from = viewer.messages.findIndex((m) => m.type === 'pong') + 1;
+    await nextMessage(viewer, (m) => m.type === 'pong', from);
+    expect(viewer.messages.filter((m) => m.type === 'snapshot')).toHaveLength(2);
+  });
+
+  it('a viewer who leaves gets the close answered and is no longer counted', async () => {
+    const { stub } = await openTestRoom('leave');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    expect((await stub.info()).viewers).toBe(1);
+    viewer.ws.close(1000, 'bye');
+    expect((await closed(viewer)).code).toBe(1000);
+    expect((await stub.info()).viewers).toBe(0);
+  });
+
+  it('a wrong host token closes the connection', async () => {
+    const { stub } = await openTestRoom('wrong-token');
+    const host = await connect(stub);
+    send(host, { type: 'hello', role: 'host', token: 'x'.repeat(43) });
+    expect(await nextMessage(host, (m) => m.type === 'error')).toEqual({ type: 'error', message: 'bad host token' });
+    expect((await closed(host)).code).toBe(4003);
+  });
+
+  it('chat answers score and react once', async () => {
+    const { stub, channelId, chat } = await openTestRoom('chat-once');
+    expect(await chat('m1', '臺大')).toEqual({ statuses: ['correct'], ignored: null });
+    const reactions = () => discordCalls('addReaction', channelId).filter((call) => call.args[1] === 'm1');
+    expect(reactions()).toEqual([{ method: 'addReaction', args: [channelId, 'm1', '✅'] }]);
+    expect(await chat('m1', '臺大')).toEqual({ statuses: [], ignored: 'duplicate' });
+    expect(reactions()).toHaveLength(1);
+    expect((await stub.info()).found.universities).toBe(1);
+  });
+
+  it('reactions over the burst are sent by the alarm', async () => {
+    const { channelId, chat } = await openTestRoom('reaction-burst');
+    const answers = ['臺大', '清大', '師大', '成大'];
+    for (const [i, answer] of answers.entries()) await chat(`m${i}`, answer);
+    expect(discordCalls('addReaction', channelId)).toHaveLength(REACTION_BURST);
+    const sent = await waitFor(() => {
+      const calls = discordCalls('addReaction', channelId);
+      return calls.length > REACTION_BURST && calls;
+    });
+    expect(sent.map((call) => call.args[1])).toEqual(['m0', 'm1', 'm2', 'm3']);
+  });
+
+  it('a rate-limited reaction waits and is tried again', async () => {
+    const { stub, channelId, chat } = await openTestRoom('reaction-retry');
+    const original = devRecorder.addReaction;
+    devRecorder.addReaction = async (...args) => {
+      devRecorder.calls.push({ method: 'addReaction', args });
+      return { ok: false, status: 429, retryAfterMs: 60_000 };
+    };
+    try {
+      await chat('m1', '臺大');
+    } finally {
+      devRecorder.addReaction = original;
+    }
+    const queued = await runInDurableObject(stub, async (instance, state) => ({
+      items: instance.reactions.items,
+      pausedUntil: instance.reactions.pausedUntil,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(queued.items).toEqual([{ channelId, messageId: 'm1', status: 'correct' }]);
+    expect(queued.alarm).toBe(queued.pausedUntil);
+    await runInDurableObject(stub, (instance, state) => {
+      instance.reactions.pausedUntil = 0;
+      saveRoom(state.storage.kv, { reactions: instance.reactions });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1', 'm1']);
+  });
+
+  it('final standings are posted once per completed game', async () => {
+    const { stub, channelId, chat } = await openTestRoom('final-standings');
+    const universities = gameByKey('universities');
+    const index = universities.rules.build(universities.answers);
+    // One answer per university that names it alone and is a plain Chinese word.
+    const names = universities.rules.ids(index).map((id) =>
+      index.records.get(id).aliases.find((alias) => /^[一-鿿]{2,20}$/u.test(alias) && universities.rules.match(index, alias)?.id === id));
+    expect(names.every(Boolean)).toBe(true);
+    const finals = () => discordCalls('postMessage', channelId).filter((call) => call.args[1].startsWith(FINAL_STANDINGS));
+
+    async function playAll(round) {
+      for (let i = 0; i * 10 < names.length; i += 1) {
+        await chat(`r${round}-m${i}`, names.slice(i * 10, i * 10 + 10).join(','), `r${round}-u${i}`, `player ${i}`);
+      }
+    }
+    await playAll(1);
+    expect(finals()).toHaveLength(1);
+    expect(finals()[0].args[1]).toContain(`(unlocked ${names.length}/${names.length})`);
+    await chat('again', names[0], 'late', 'late');
+    expect(finals()).toHaveLength(1);
+
+    await stub.hostCommand({ action: 'restart' });
+    await playAll(2);
+    expect(finals()).toHaveLength(2);
+  });
+
+  it('a fast player is ignored after eight messages', async () => {
+    const { chat } = await openTestRoom('fast-player');
+    for (let i = 1; i <= 8; i += 1) expect((await chat(`m${i}`, `nope${i}`)).ignored).toBeNull();
+    expect(await chat('m9', 'nope9')).toEqual({ statuses: [], ignored: 'rate' });
+    expect((await chat('m10', 'nope10', 'u2', 'bob')).ignored).toBeNull();
+    expect(await chat('m9', 'nope9')).toEqual({ statuses: [], ignored: 'duplicate' });
+  });
+
+  it('the room survives eviction', async () => {
+    const { stub, chat } = await openTestRoom('eviction');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    await chat('m1', '臺大');
+    await chat('m2', '清大');
+    await nextMessage(viewer, (m) => m.kind === 'found' && m.entry.text === '清大');
+    const lastSeq = Math.max(...viewer.messages.filter((m) => m.type === 'event').map((m) => m.seq));
+    const stored = () =>
+      runInDurableObject(stub, async (instance, state) => ({
+        room: instance.room.exportState(),
+        alarm: await state.storage.getAlarm(),
+      }));
+    const before = { info: await stub.info(), ...(await stored()) };
+    expect(before.info.found.universities).toBe(2);
+
+    await evictDurableObject(stub);
+
+    expect(await stub.info()).toEqual(before.info);
+    expect(await stored()).toEqual({ room: before.room, alarm: before.alarm });
+    expect(await chat('m2', '清大')).toEqual({ statuses: [], ignored: 'duplicate' });
+    const from = viewer.messages.length;
+    expect((await chat('m3', '師大')).statuses).toEqual(['correct']);
+    expect(await nextMessage(viewer, (m) => m.type === 'event', from)).toMatchObject({ kind: 'found', seq: lastSeq + 1 });
+  });
+
+  it('rotating the host secret', async () => {
+    const { stub, hostSecret } = await openTestRoom('rotate');
+    const oldHost = await connect(stub);
+    await hello(oldHost, 'host', hostSecret);
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+
+    const { hostSecret: fresh } = await stub.rotateHostSecret();
+    expect(fresh).toMatch(SECRET);
+    expect(fresh).not.toBe(hostSecret);
+    expect((await closed(oldHost)).code).toBe(4003);
+
+    const stale = await connect(stub);
+    send(stale, { type: 'hello', role: 'host', token: hostSecret });
+    expect((await closed(stale)).code).toBe(4003);
+
+    const newHost = await connect(stub);
+    await hello(newHost, 'host', fresh);
+    send(newHost, { type: 'cmd', id: 'c1', action: 'start' });
+    expect(await nextMessage(newHost, (m) => m.type === 'result')).toEqual({ type: 'result', id: 'c1', result: null });
+    expect(viewer.closed).toBeNull();
+  });
+
+  it('festival images unlock with the item', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-images');
+    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(false);
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(false);
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(true);
+    expect(await stub.canShowImage('festivals', 'FE-A-003')).toBe(false);
+
+    const viewer = await connect(stub);
+    const snapshot = await hello(viewer, 'viewer');
+    expect(snapshot.games.festivals.found[0].item.image).toBe(`img/FE-A-002.webp?room=${code}`);
+    expect(snapshot.games.universities.found).toEqual([]);
+
+    await stub.hostCommand({ action: 'reveal' });
+    expect(await stub.canShowImage('festivals', 'FE-A-003')).toBe(true);
+  });
+
+  it('idle rooms end', async () => {
+    const { stub, code, channelId } = await openTestRoom('idle');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+
+    expect((await stub.info()).open).toBe(false);
+    const row = await env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first();
+    expect(row.ended_at).toBeTypeOf('number');
+    const posts = discordCalls('postMessage', channelId);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].args[1].startsWith('Room ended. Results:')).toBe(true);
+    expect((await closed(viewer)).code).toBe(4004);
+  });
+
+  it('rooms end after twelve hours', async () => {
+    const { stub } = await openTestRoom('lifetime');
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.createdAt = Date.now() - LIFETIME_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await stub.info()).open).toBe(false);
+    expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('lifetime');
+  });
+
+  it('ending a room tells everyone, closes every connection and repeats the summary', async () => {
+    const { stub, hostSecret, channelId, chat } = await openTestRoom('end');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    const host = await connect(stub);
+    await hello(host, 'host', hostSecret);
+    send(host, { type: 'cmd', id: 'c1', action: 'guess', text: '政大' });
+    await nextMessage(host, (m) => m.type === 'result');
+    await chat('m1', '臺大');
+
+    const { summary } = await stub.end('host');
+    expect(summary.games.map((g) => g.key)).toEqual(GAME_KEYS);
+    // The host's guess counts as unlocked but is not in the per-user tally.
+    expect(summary.games[0]).toMatchObject({
+      key: 'universities', title: '全台大專校院', found: 2, total: 139,
+      top: [{ userId: 'u1', name: 'alice', points: 1, correct: 1, attempts: 1 }],
+    });
+    expect(await nextMessage(viewer, (m) => m.type === 'ended')).toEqual({ type: 'ended', summary });
+    expect((await closed(viewer)).code).toBe(4004);
+    expect((await closed(host)).code).toBe(4004);
+
+    expect(await stub.end('idle')).toEqual({ summary });
+    expect(discordCalls('postMessage', channelId)).toHaveLength(1);
+    expect(await chat('m2', '清大')).toEqual({ statuses: [], ignored: 'not-open' });
+    const late = await connect(stub);
+    expect((await closed(late)).code).toBe(4004);
+  });
+
+  it('a channel can host a new room after the old one ended', async () => {
+    const first = await openTestRoom('reopen');
+    await first.chat('m1', '臺大');
+    await first.stub.end('host');
+
+    const { code } = await openRoom(env.DB, {
+      guildId: first.guildId, channelId: first.channelId, hostUserId: 'host-2', now: Date.now(),
+    });
+    const { hostSecret } = await first.stub.open({ ...first.openArgs, code, hostUserId: 'host-2' });
+    expect(hostSecret).toMatch(SECRET);
+    expect(hostSecret).not.toBe(first.hostSecret);
+    expect(await first.stub.info()).toMatchObject({
+      open: true, code, current: 'universities', found: { universities: 0, livehouses: 0, festivals: 0 },
+    });
+    expect(await first.chat('m1', '臺大')).toEqual({ statuses: ['correct'], ignored: null });
+  });
+
+  it('dev mode returns the Discord calls of this channel', async () => {
+    const { stub, channelId, chat } = await openTestRoom('dev-log');
+    await chat('m1', '臺大');
+    expect(await stub.devDiscordLog()).toEqual([{ method: 'addReaction', args: [channelId, 'm1', '✅'] }]);
+  });
+});
