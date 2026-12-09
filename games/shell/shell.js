@@ -34,6 +34,7 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
   const remote = publicMatch
     ? createRemoteRoom({ code: publicMatch[1], token: new URLSearchParams(location.hash.slice(1)).get('host') })
     : null;
+  let listFailed = false; // the game list did not load: its error stays on screen
   let roomOver = false; // public mode: the room ended or is gone, so the games are hidden
   let bridge = null;
   let discordStatus = { text: '連線中', kind: '' };
@@ -476,6 +477,7 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
       list = await loadRegistry();
     } catch (err) {
       console.error('[shell] failed to load the game list', err);
+      listFailed = true;
       showMessage(`無法載入遊戲列表（${err.message}）。請確認 bot 正在執行，然後重新整理頁面。`, 'error');
       return;
     }
@@ -516,6 +518,8 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
     remote.onEnded(showRoomOver);
     remote.onStatus((text, kind) => {
       setDiscordStatus(text, kind);
+      // Before the first snapshot no game page exists to show the status, so the stage does.
+      if (!remote.current && !roomOver && !listFailed) showMessage(text, kind === 'off' ? 'error' : '');
       // Closed with 4004 and no ended message: the room is gone.
       if (text === '房間已結束') showRoomOver(null);
     });

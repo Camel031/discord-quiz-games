@@ -20,7 +20,10 @@ const STATUS = {
   ended: ['房間已結束', 'off'],
   full: ['人數已滿，稍後自動重試', 'off'],
   badHost: ['主持人網址已失效，改用觀眾模式', 'off'],
+  demoted: ['已連線（觀眾模式）', 'on'], // connected again after the host link went stale
 };
+// The server drops a resync that follows the last one within 2 s (RESYNC_MIN_MS), so ask again later.
+const RESYNC_RETRY_MS = 2500;
 
 export function createRemoteRoom({
   code,
@@ -40,6 +43,8 @@ export function createRemoteRoom({
   let nextId = 1;
   let lastSeq = 0;
   let waitingForSnapshot = true; // events are ignored until a snapshot arrives
+  let staleHost = false; // the host token was refused (4003): say so next to the viewer status
+  let resyncRun = 0; // changes to cancel the pending resync retry
   let games = new Map(); // key -> snapshot
   let current = null;
   let serverTime = 0;
@@ -80,15 +85,27 @@ export function createRemoteRoom({
     lastSeq = msg.seq;
     waitingForSnapshot = false;
     attempts = 0;
-    setStatus(STATUS.connected);
+    resyncRun += 1;
+    setStatus(staleHost ? STATUS.demoted : STATUS.connected);
     emit('reload');
+  }
+
+  // Ask for a snapshot and keep asking until one arrives, the socket changes or the client closes.
+  function requestResync() {
+    resyncRun += 1;
+    const run = resyncRun;
+    send({ type: 'resync' });
+    schedule(() => {
+      if (run !== resyncRun || closed || !waitingForSnapshot) return;
+      requestResync();
+    }, RESYNC_RETRY_MS);
   }
 
   function onEvent(msg) {
     if (waitingForSnapshot || msg.seq <= lastSeq) return;
     if (msg.seq !== lastSeq + 1) {
       waitingForSnapshot = true;
-      send({ type: 'resync' });
+      requestResync();
       return;
     }
     lastSeq = msg.seq;
@@ -135,6 +152,7 @@ export function createRemoteRoom({
   }
 
   function onClose(code) {
+    resyncRun += 1;
     failPending('connection lost');
     if (closed) {
       if (ended || code === CLOSE_GONE) setStatus(STATUS.ended);
@@ -149,6 +167,7 @@ export function createRemoteRoom({
     } else if (code === CLOSE_BAD_HOST) {
       hostToken = null;
       role = 'viewer';
+      staleHost = true;
       setStatus(STATUS.badHost);
       retryIn(0);
     } else {
@@ -160,6 +179,7 @@ export function createRemoteRoom({
 
   function connect() {
     if (closed) return;
+    resyncRun += 1;
     waitingForSnapshot = true;
     const ws = new WebSocketImpl(url);
     socket = ws;
@@ -225,6 +245,7 @@ export function createRemoteRoom({
     },
     close() {
       closed = true;
+      resyncRun += 1;
       failPending('room client closed');
       if (socket) socket.close();
     },

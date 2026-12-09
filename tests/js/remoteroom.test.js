@@ -229,6 +229,45 @@ test('a stale host link falls back to viewer', () => {
   waits.at(-1).fn();
   socket().open();
   assert.deepEqual(socket().sent[0], { type: 'hello', role: 'viewer' });
+  socket().receive(snapshotMessage(0));
+  // The demotion stays visible after the viewer snapshot instead of a plain 已連線.
+  assert.deepEqual(statuses.at(-1), ['已連線（觀眾模式）', 'on']);
+  assert.equal(room.role, 'viewer');
+});
+
+test('a resync is asked again until a snapshot arrives', () => {
+  const { room, waits, socket } = setup();
+  socket().open();
+  socket().receive(snapshotMessage(0));
+  const resyncs = () => socket().sent.filter((m) => m.type === 'resync').length;
+  socket().receive(foundEvent(2));
+  assert.equal(resyncs(), 1);
+  assert.equal(waits.at(-1).ms, 2500);
+  waits.at(-1).fn();
+  assert.equal(resyncs(), 2);
+  assert.equal(waits.at(-1).ms, 2500);
+  waits.at(-1).fn();
+  assert.equal(resyncs(), 3);
+  const last = waits.at(-1);
+  socket().receive(snapshotMessage(2));
+  last.fn();
+  assert.equal(resyncs(), 3);
+  assert.equal(waits.at(-1), last);
+  assert.equal(room.snapshot('universities').seq, 2);
+});
+
+test('closing the socket cancels the resync retry', () => {
+  const { socket, waits } = setup();
+  socket().open();
+  socket().receive(snapshotMessage(0));
+  socket().receive(foundEvent(2));
+  const retry = waits.at(-1);
+  const old = socket();
+  old.drop(1006);
+  const count = waits.length;
+  retry.fn();
+  assert.equal(old.sent.filter((m) => m.type === 'resync').length, 1);
+  assert.equal(waits.length, count);
 });
 
 test('an ended room stops', () => {
