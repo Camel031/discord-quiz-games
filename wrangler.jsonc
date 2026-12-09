@@ -1,0 +1,25 @@
+{
+  "name": "discord-quiz-games",
+  "main": "worker/index.js",
+  "compatibility_date": "2026-10-01",
+  "assets": {
+    "directory": "./games",
+    "binding": "ASSETS",
+    "run_worker_first": ["/r/*", "/ws/*", "/interactions", "/dev/*", "/festivals/img/*"],
+    "not_found_handling": "none"
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "ROOM", "class_name": "RoomDO" },
+      { "name": "GATEWAY", "class_name": "GatewayDO" }
+    ]
+  },
+  "exports": {
+    "RoomDO": { "type": "durable-object", "storage": "sqlite" },
+    "GatewayDO": { "type": "durable-object", "storage": "sqlite" }
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "quiz-rooms", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+  ],
+  "vars": { "GATEWAY_SHARDS": "1" }
+}

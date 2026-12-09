@@ -1,1 +1,13 @@
-{"private": true, "type": "module"}
+{
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:worker": "vitest run",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.11.1",
+    "vitest": "^4.1.12",
+    "wrangler": "^4.172.1"
+  }
+}

@@ -5,3 +5,7 @@ scores.tmp
 __pycache__/
 .pytest_cache/
 scores.before-*.json
+
+node_modules/
+.wrangler/
+.dev.vars

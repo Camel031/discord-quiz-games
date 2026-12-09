@@ -363,3 +363,35 @@ name 和 aliases 比對時會忽略大小寫、空白，以及台和臺的差別
 - `main_venue`：歷年最常舉辦的地點。
 - `first_year`、`last_year`：首屆和最後一屆的年份（四位數，1980 到 2026）。last_year 不能比 first_year 早。
 - `status`：`active`（仍在辦）或 `ended`（已停辦）。標 `active` 的話，last_year 至少要是 2024。
+
+## 公開版開發（Cloudflare）
+
+公開版跑在 Cloudflare Workers 上，用 wrangler 在本機模擬。WSL 的 Ubuntu 20.04 太舊，workerd 在上面跑不起來，而且 WSL 裡沒有 Node，所以 Node 相關指令一律用 Windows 的 Node（v24）。Windows 要先把 WSL 的檔案系統對應成磁碟機，之後 npm、npx、node 都在這個磁碟機底下執行：
+
+```powershell
+net use W: \\wsl.localhost\Ubuntu-20.04 /persistent:no
+Set-Location W:\home\camel0311\code\Game
+npm install
+```
+
+Python 與 git 照舊在 WSL 裡跑。
+
+三個指令（都在 `W:\home\camel0311\code\Game` 底下）：
+
+```powershell
+npx vitest run                  # Worker 測試（tests/worker），在 workerd 裡執行
+node --test "tests/js/*.test.js"  # 純 JS 測試
+npx wrangler dev                # 本機起 Worker，預設 http://127.0.0.1:8787
+```
+
+也可以用 `npm run test:worker` 和 `npm run dev`。
+
+`.dev.vars` 一定要先存在，而且不進版控（已列在 `.gitignore`）。wrangler dev 靠它讀本機的變數，開發時內容只要一行 `DEV_MODE=1`。wrangler 在 `.dev.vars` 不存在時不會有 `DEV_MODE`，之後依賴它的開發用路徑（`/dev/*`）就不會開，所以要在第一次跑 wrangler 或 vitest 之前建好。vitest 另外把 `DISCORD_TOKEN` 固定成空字串，測試不會用到真正的 token。
+
+在 UNC 對應的磁碟機上跑 wrangler dev 有三個已知狀況：
+
+- 檔案監看失敗（`EISDIR ... watch`）：啟動前設 `$env:CHOKIDAR_USEPOLLING = '1'`。
+- SQLite 鎖定失敗（`SQLITE_BUSY`）：加 `--persist-to` 指向 Windows 本機的資料夾，例如 `npx wrangler dev --persist-to C:\Temp\wstate`。
+- Windows 上多個 dev server 可以同時綁同一個 port，curl 可能打到別人的伺服器；用冷門的 `--port` 與 `--inspector-port`，並確認 `Get-NetTCPConnection -LocalPort <port>` 的程序是自己的。
+
+靜態檔來自 `games/`。`games/.assetsignore` 讓 `answers.json` 不會被當成靜態檔送出，`games/_headers` 對所有路徑加 `X-Frame-Options` 與 `frame-ancestors`；Worker 自己回應的內容由 `worker/index.js` 補同樣的標頭。
