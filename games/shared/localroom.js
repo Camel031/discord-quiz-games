@@ -23,8 +23,13 @@ function blankState() {
   };
 }
 
-/** A room whose `current` game starts as the given key; `now` returns milliseconds. */
-export function createLocalRoom({ current, now = () => Date.now() }) {
+/**
+ * A room whose `current` game starts as the given key; `now` returns milliseconds.
+ * `hostName` credits host guesses; `revealItem(key, item)` wraps every item the room sends.
+ */
+export function createLocalRoom({
+  current, now = () => Date.now(), hostName = LOCAL_PLAYER, revealItem = (key, item) => item,
+}) {
   const games = new Map(); // key -> { key, rules, index, ids, idSet, total, state }
   const listeners = new Set();
   let seq = 0;
@@ -41,6 +46,8 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
       }
     }
   }
+
+  const revealOf = (game, id) => revealItem(game.key, game.rules.reveal(game.index, id));
 
   const emitTimer = (game) => emit(game.key, 'timer', { timer: { ...game.state.timer } });
 
@@ -80,10 +87,10 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
 
   function reveal(game) {
     finish(game);
-    const { rules, index, state } = game;
+    const { state } = game;
     if (state.revealed) return;
     state.revealed = true;
-    state.missed = game.ids.filter((id) => !state.found.has(id)).map((id) => rules.reveal(index, id));
+    state.missed = game.ids.filter((id) => !state.found.has(id)).map((id) => revealOf(game, id));
     emit(game.key, 'reveal', { missed: state.missed });
   }
 
@@ -126,7 +133,7 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
     if (!game) return { game: key, status: 'wrong', gained: 0, message: '', found: 0, total: 0 };
     const { rules, index, state } = game;
     const raw = String(text ?? '').trim();
-    const who = author || LOCAL_PLAYER;
+    const who = author || hostName;
     const result = (status, gained, message) => ({
       game: key, status, gained, message, found: state.foundCounted, total: game.total,
     });
@@ -146,7 +153,7 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
     const { id } = match;
     if (state.found.has(id)) {
       const message = rules.describe(index, { status: 'already', id, text: raw });
-      const entry = addFeed(state, { status: 'already', who, text: raw, gained: 0, item: rules.reveal(index, id), hint: null });
+      const entry = addFeed(state, { status: 'already', who, text: raw, gained: 0, item: revealOf(game, id), hint: null });
       emit(key, 'already', { entry, message });
       return result('already', 0, message);
     }
@@ -159,7 +166,7 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
     state.latest = id;
     state.scores.set(who, (state.scores.get(who) || 0) + gained);
     const message = rules.describe(index, { status: 'correct', id, gained, text: raw });
-    const entry = addFeed(state, { status: 'correct', who, text: raw, gained, item: rules.reveal(index, id), hint: null });
+    const entry = addFeed(state, { status: 'correct', who, text: raw, gained, item: revealOf(game, id), hint: null });
     const out = result('correct', gained, message);
     emit(key, 'found', { entry, message, found: state.foundCounted, total: game.total, scores: [...state.scores], at });
     if (counted && state.foundCounted === game.total) finish(game);
@@ -181,8 +188,9 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
     const { rules, index, state } = game;
     return {
       key,
+      seq,
       total: game.total,
-      found: [...state.found].map(([id, { by, at }]) => ({ item: rules.reveal(index, id), by, at })),
+      found: [...state.found].map(([id, { by, at }]) => ({ item: revealOf(game, id), by, at })),
       latest: state.latest,
       scores: [...state.scores],
       feed: structuredClone(state.feed),
@@ -199,6 +207,10 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
   const room = {
     get current() {
       return current;
+    },
+
+    get seq() {
+      return seq;
     },
 
     /** Build the game's index and give it a blank state. */
@@ -228,7 +240,7 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
     /** A host command; only `guess` returns a result. */
     command(cmd) {
       const { action, game: key = current } = cmd;
-      if (action === 'guess') return guess(key, cmd.text, LOCAL_PLAYER);
+      if (action === 'guess') return guess(key, cmd.text, hostName);
       if (action === 'switch') {
         switchTo(key);
         return undefined;
@@ -240,6 +252,44 @@ export function createLocalRoom({ current, now = () => Date.now() }) {
     },
 
     snapshot,
+
+    /** Everything needed to rebuild this room with `restore`; safe to JSON.stringify. */
+    exportState() {
+      const out = {};
+      for (const [key, { state }] of games) {
+        out[key] = structuredClone({
+          found: [...state.found],
+          foundCounted: state.foundCounted,
+          scores: [...state.scores],
+          feed: state.feed,
+          latest: state.latest,
+          over: state.over,
+          revealed: state.revealed,
+          missed: state.missed,
+          hintLevel: [...state.hintLevel],
+          timer: state.timer,
+        });
+      }
+      return { version: 1, current, seq, games: out };
+    },
+
+    /** Load an exported state into the games already added; emits no events. */
+    restore(saved) {
+      if (saved?.version !== 1) throw new Error('unsupported room state version');
+      for (const [key, game] of games) {
+        const data = saved.games?.[key];
+        if (!data) continue;
+        const copy = structuredClone(data);
+        game.state = {
+          ...copy,
+          found: new Map(copy.found),
+          scores: new Map(copy.scores),
+          hintLevel: new Map(copy.hintLevel),
+        };
+      }
+      current = saved.current;
+      seq = saved.seq;
+    },
 
     subscribe(listener) {
       listeners.add(listener);

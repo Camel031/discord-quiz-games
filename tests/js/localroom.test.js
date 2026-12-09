@@ -232,10 +232,10 @@ test('restart clears only that game', () => {
   assert.equal(room.command({ action: 'restart' }), undefined);
   assert.deepEqual(events.map(strip), [{ kind: 'reset', game: 'one' }]);
   assert.deepEqual(room.snapshot('one'), {
-    key: 'one', total: 1, found: [], latest: null, scores: [], feed: [], timer: BLANK_TIMER, now: 3000,
+    key: 'one', seq: room.seq, total: 1, found: [], latest: null, scores: [], feed: [], timer: BLANK_TIMER, now: 3000,
     over: false, revealed: false, missed: [], hints: {}, info: { note: 'fake' },
   });
-  assert.deepEqual(room.snapshot('two'), { ...two, now: 3000 });
+  assert.deepEqual(room.snapshot('two'), { ...two, seq: room.seq, now: 3000 });
 
   // The cleared game can be played again from the start.
   events.length = 0;
@@ -259,7 +259,7 @@ test('restarting a game that is not on screen leaves the current game running', 
   assert.deepEqual(events.map(strip), [{ kind: 'reset', game: 'two' }]);
   assert.equal(room.current, 'one');
   // The current game's clock keeps running from the same start, and its finds stay.
-  assert.deepEqual(room.snapshot('one'), { ...one, now: 3000 });
+  assert.deepEqual(room.snapshot('one'), { ...one, seq: room.seq, now: 3000 });
   const two = room.snapshot('two');
   assert.deepEqual(two.found, []);
   assert.deepEqual(two.timer, BLANK_TIMER);
@@ -385,7 +385,7 @@ test('snapshot rebuilds the state the events described', () => {
 
   const snap = room.snapshot('one');
   assert.deepEqual(Object.keys(snap).sort(),
-    ['feed', 'found', 'hints', 'info', 'key', 'latest', 'missed', 'now', 'over', 'revealed', 'scores', 'timer', 'total']);
+    ['feed', 'found', 'hints', 'info', 'key', 'latest', 'missed', 'now', 'over', 'revealed', 'scores', 'seq', 'timer', 'total']);
   for (const [key, value] of Object.entries(rebuild(events, 'one'))) assert.deepEqual(snap[key], value, key);
   assert.equal(snap.feed.length, FEED_SIZE);
   assert.deepEqual(snap.feed[0].hint, HINT);
@@ -478,4 +478,84 @@ test('the real universities rules score 政大 for 甲', () => {
   room.add({ key: 'universities', rules: universities, answers });
   assert.deepEqual(room.guess('政大', '甲'),
     { game: 'universities', status: 'correct', gained: 1, message: '✓ 國立政治大學', found: 1, total: 139 });
+});
+
+test('hostName credits host guesses', () => {
+  const room = createLocalRoom({ current: 'one', now: () => 1000, hostName: '主持人' });
+  room.add({ key: 'one', rules: fakeRules, answers: ANSWERS });
+  assert.equal(room.command({ action: 'guess', text: '甲' }).status, 'correct');
+  assert.deepEqual(room.snapshot('one').scores, [['主持人', 1]]);
+  room.add({ key: 'two', rules: fakeRules, answers: ANSWERS });
+  assert.equal(room.guess('乙', '').status, 'wrong'); // game one is handed in
+  assert.equal(room.command({ action: 'guess', game: 'two', text: '乙' }).status, 'correct');
+  assert.deepEqual(room.snapshot('two').scores, [['主持人', 2]]);
+});
+
+test('revealItem decorates every item the room sends', () => {
+  const room = createLocalRoom({
+    current: 'one', now: () => 1000, revealItem: (key, item) => ({ ...item, tag: key }),
+  });
+  room.add({ key: 'one', rules: fakeRules, answers: ANSWERS });
+  const events = [];
+  room.subscribe((event) => events.push(event));
+  room.guess('乙', '小明');
+  room.guess('乙', '小華');
+  assert.equal(events.find((e) => e.kind === 'found').entry.item.tag, 'one');
+  assert.equal(events.find((e) => e.kind === 'already').entry.item.tag, 'one');
+  room.command({ action: 'reveal' });
+  assert.equal(events.find((e) => e.kind === 'reveal').missed[0].tag, 'one');
+  const snap = room.snapshot('one');
+  assert.equal(snap.found[0].item.tag, 'one');
+  assert.equal(snap.feed[0].item.tag, 'one');
+  assert.equal(snap.missed[0].tag, 'one');
+});
+
+test('snapshot carries the room seq', () => {
+  const { room } = setup();
+  room.guess('丁', '小明');
+  room.guess('丁', '小明');
+  assert.equal(room.seq, 3); // the timer start counts as an event
+  assert.equal(room.snapshot('one').seq, room.seq);
+  assert.equal(createLocalRoom({ current: 'x' }).seq, 0);
+});
+
+test('exportState survives JSON and restore gives the same room', () => {
+  const build = () => {
+    const room = createLocalRoom({ current: 'one', now: () => 5000 });
+    room.add({ key: 'one', rules: fakeRules, answers: ANSWERS });
+    room.add({ key: 'two', rules: fakeRules, answers: [...ANSWERS, { id: 'c', name: 'C', answer: '戊', points: 1, bonus: false, hints: ['戊的提示'] }] });
+    const events = [];
+    room.subscribe((event) => events.push(event));
+    return { room, events };
+  };
+  const first = build();
+  first.room.guess('乙', '小明');
+  first.room.guess('乙', '小華');
+  first.room.guess('丁', '小華');
+  first.room.command({ action: 'hint', item: 'a' });
+  first.room.command({ action: 'switch', game: 'two' });
+  first.room.guess('甲', '小華');
+  first.room.command({ action: 'hint', item: 'c' });
+  first.room.command({ action: 'finish', game: 'one' });
+
+  const state = JSON.parse(JSON.stringify(first.room.exportState()));
+  assert.equal(state.version, 1);
+  const second = build();
+  second.room.restore(state);
+
+  for (const key of ['one', 'two']) assert.deepEqual(second.room.snapshot(key), first.room.snapshot(key));
+  assert.equal(second.room.current, first.room.current);
+  assert.equal(second.room.seq, first.room.seq);
+  assert.deepEqual(second.events, []);
+
+  first.events.length = 0;
+  first.room.guess('戊', '小明');
+  second.room.guess('戊', '小明');
+  assert.ok(first.events.length > 0);
+  assert.deepEqual(second.events, first.events);
+});
+
+test('restore rejects another version', () => {
+  const { room } = setup();
+  assert.throws(() => room.restore({ version: 2 }), /unsupported room state version/);
 });
