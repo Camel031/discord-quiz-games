@@ -3,6 +3,7 @@ import { createLocalRoom } from '../games/shared/localroom.js';
 import { handleChat } from './chat.js';
 import { devRecorder, getDiscord } from './discord.js';
 import { GAMES, GAME_KEYS, gameByKey } from './games.js';
+import { shardOf } from './gatewaycore.js';
 import {
   HOST_COMMANDS_PER_SECOND,
   IDLE_MS,
@@ -216,6 +217,14 @@ export class RoomDO extends DurableObject {
     return given.byteLength === expected.byteLength && crypto.subtle.timingSafeEqual(given, expected);
   }
 
+  // Tell the Gateway DO of this guild's shard about the channel; nothing happens without a Discord token.
+  async #gatewayCall(guildId, method, ...args) {
+    const token = this.env.DISCORD_TOKEN;
+    if (typeof token !== 'string' || token.length === 0) return;
+    const shard = shardOf(guildId, Number(this.env.GATEWAY_SHARDS));
+    await this.env.GATEWAY.getByName(`gateway:${shard}`)[method](...args);
+  }
+
   async open({ code, guildId, channelId, hostUserId, game, now }) {
     const current = game ?? GAME_KEYS[0];
     if (!gameByKey(current)) throw new Error(`unknown game: ${current}`);
@@ -223,6 +232,9 @@ export class RoomDO extends DurableObject {
     const hostHash = await hashSecret(hostSecret);
     if (this.room !== null) throw new Error('room is already open');
     if (this.ending !== null || this.#isHalfEnded()) throw new Error('room is still ending');
+    // Before any state change: if the Gateway cannot take the channel, open throws and nothing is left behind.
+    await this.#gatewayCall(guildId, 'register', guildId, channelId);
+    if (this.room !== null) throw new Error('room is already open');
     if (this.meta !== null) {
       // The last room in this channel ended: start over (deleteAll also drops the alarm).
       await this.ctx.storage.deleteAll();
@@ -304,6 +316,7 @@ export class RoomDO extends DurableObject {
   async #finish(reason) {
     if (this.#isOpen()) await this.#announceEnd(reason);
     await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
+    await this.#gatewayCall(this.meta.guildId, 'unregister', this.meta.guildId, this.meta.channelId);
     await this.ctx.storage.deleteAll();
     this.meta = { ...this.meta, endedAt: this.meta.endingAt };
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary: this.summary });
