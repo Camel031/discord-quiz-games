@@ -276,17 +276,25 @@ export function createLocalRoom({
     /** Load an exported state into the games already added; emits no events. */
     restore(saved) {
       if (saved?.version !== 1) throw new Error('unsupported room state version');
-      for (const [key, game] of games) {
+      if (!games.has(saved.current)) throw new Error('room state has a current game that is not added');
+      if (!Number.isInteger(saved.seq) || saved.seq < 0) throw new Error('room state has an invalid seq');
+      // Build every state first, so bad data for any game leaves the room as it was.
+      const next = new Map();
+      for (const key of games.keys()) {
         const data = saved.games?.[key];
         if (!data) continue;
         const copy = structuredClone(data);
-        game.state = {
+        if (![copy.found, copy.scores, copy.hintLevel, copy.feed, copy.missed].every(Array.isArray) || typeof copy.timer !== 'object' || copy.timer === null) {
+          throw new Error(`room state for ${key} is malformed`);
+        }
+        next.set(key, {
           ...copy,
           found: new Map(copy.found),
           scores: new Map(copy.scores),
           hintLevel: new Map(copy.hintLevel),
-        };
+        });
       }
+      for (const [key, state] of next) games.get(key).state = state;
       current = saved.current;
       seq = saved.seq;
     },

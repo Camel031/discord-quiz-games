@@ -520,39 +520,100 @@ test('snapshot carries the room seq', () => {
 });
 
 test('exportState survives JSON and restore gives the same room', () => {
+  const c = { id: 'c', name: 'C', answer: '戊', points: 1, bonus: false, hints: ['戊的提示'] };
   const build = () => {
-    const room = createLocalRoom({ current: 'one', now: () => 5000 });
+    const clock = { t: 1000 };
+    const room = createLocalRoom({
+      current: 'one', now: () => clock.t, hostName: '主持人', revealItem: (key, item) => ({ ...item, tag: key }),
+    });
     room.add({ key: 'one', rules: fakeRules, answers: ANSWERS });
-    room.add({ key: 'two', rules: fakeRules, answers: [...ANSWERS, { id: 'c', name: 'C', answer: '戊', points: 1, bonus: false, hints: ['戊的提示'] }] });
+    room.add({ key: 'two', rules: fakeRules, answers: [...ANSWERS, c] });
+    room.add({ key: 'three', rules: fakeRules, answers: [...ANSWERS, c] });
     const events = [];
     room.subscribe((event) => events.push(event));
-    return { room, events };
+    return { room, clock, events };
   };
   const first = build();
-  first.room.guess('乙', '小明');
-  first.room.guess('乙', '小華');
-  first.room.guess('丁', '小華');
-  first.room.command({ action: 'hint', item: 'a' });
-  first.room.command({ action: 'switch', game: 'two' });
-  first.room.guess('甲', '小華');
-  first.room.command({ action: 'hint', item: 'c' });
-  first.room.command({ action: 'finish', game: 'one' });
+  const { room, clock } = first;
+  room.guess('乙', '小明');
+  clock.t = 2000;
+  room.guess('乙', '小華');
+  room.guess('丁', '小華');
+  room.command({ action: 'hint', item: 'a' });
+  clock.t = 3500;
+  room.command({ action: 'switch', game: 'two' });
+  clock.t = 4000;
+  room.command({ action: 'guess', text: '甲' });
+  room.command({ action: 'hint', item: 'c' });
+  room.command({ action: 'switch', game: 'three' });
+  clock.t = 5000;
+  room.command({ action: 'start' });
+  room.command({ action: 'finish', game: 'one' });
+  room.command({ action: 'reveal', game: 'one' });
+  clock.t = 6000;
+  room.command({ action: 'reveal', game: 'two' });
+  clock.t = 7000; // the timer of game three is running here
 
-  const state = JSON.parse(JSON.stringify(first.room.exportState()));
+  const state = JSON.parse(JSON.stringify(room.exportState()));
   assert.equal(state.version, 1);
-  const second = build();
-  second.room.restore(state);
+  assert.equal(state.games.one.revealed, true);
+  assert.equal(state.games.one.missed[0].tag, 'one');
+  assert.notEqual(state.games.three.timer.runStart, null);
 
-  for (const key of ['one', 'two']) assert.deepEqual(second.room.snapshot(key), first.room.snapshot(key));
-  assert.equal(second.room.current, first.room.current);
-  assert.equal(second.room.seq, first.room.seq);
+  const second = build();
+  second.clock.t = 7000;
+  second.room.restore(state);
+  for (const key of ['one', 'two', 'three']) assert.deepEqual(second.room.snapshot(key), room.snapshot(key));
+  assert.equal(second.room.current, 'three');
+  assert.equal(second.room.seq, room.seq);
   assert.deepEqual(second.events, []);
 
   first.events.length = 0;
-  first.room.guess('戊', '小明');
-  second.room.guess('戊', '小明');
-  assert.ok(first.events.length > 0);
+  const same = [];
+  for (const [t, cmd] of [
+    [7500, { action: 'guess', text: '戊' }],
+    [8000, { action: 'switch', game: 'two' }],
+    [8500, { action: 'restart', game: 'two' }],
+    [9000, { action: 'switch', game: 'three' }],
+    [9500, { action: 'hint', item: 'c' }],
+    [10000, { action: 'finish' }],
+    [10500, { action: 'reveal' }],
+  ]) {
+    first.clock.t = t;
+    second.clock.t = t;
+    same.push(room.command(cmd));
+    assert.deepEqual(second.room.command(cmd), same.at(-1));
+  }
+  assert.ok(first.events.length >= 7);
   assert.deepEqual(second.events, first.events);
+  for (const key of ['one', 'two', 'three']) assert.deepEqual(second.room.snapshot(key), room.snapshot(key));
+});
+
+test('a malformed state throws and leaves the room as it was', () => {
+  const { room, clock } = setup();
+  clock.t = 2000;
+  room.guess('乙', '小明');
+  room.command({ action: 'switch', game: 'two' });
+  const good = JSON.parse(JSON.stringify(room.exportState()));
+  room.command({ action: 'hint', item: 'a' });
+  room.guess('乙', '小華');
+  const before = { one: room.snapshot('one'), two: room.snapshot('two'), current: room.current, seq: room.seq };
+
+  const broken = [
+    ['game two found not iterable', { ...good, games: { ...good.games, two: { ...good.games.two, found: 5 } } }],
+    ['game two hintLevel missing', { ...good, games: { ...good.games, two: { ...good.games.two, hintLevel: undefined } } }],
+    ['game two timer missing', { ...good, games: { ...good.games, two: { ...good.games.two, timer: null } } }],
+    ['seq missing', { ...good, seq: undefined }],
+    ['seq negative', { ...good, seq: -1 }],
+    ['current not added', { ...good, current: 'nowhere' }],
+  ];
+  for (const [label, state] of broken) {
+    assert.throws(() => room.restore(state), Error, label);
+    assert.deepEqual(room.snapshot('one'), before.one, label);
+    assert.deepEqual(room.snapshot('two'), before.two, label);
+    assert.equal(room.current, before.current, label);
+    assert.equal(room.seq, before.seq, label);
+  }
 });
 
 test('restore rejects another version', () => {
