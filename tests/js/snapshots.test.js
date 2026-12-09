@@ -49,9 +49,20 @@ for (const key of KEYS) {
     const other = KEYS.find((k) => k !== key);
     const { ok, hinted } = pickGuessable(key);
     const [a, b, c] = ok.filter((entry) => entry.id !== hinted?.id);
-    const first = room.snapshot(key);
+    let replayed = room.snapshot(key);
     const events = [];
-    room.subscribe((event) => events.push(event));
+    let checked = 0;
+    // Compare after every event of this game, while the room is in the state that event describes.
+    room.subscribe((event) => {
+      events.push(event);
+      if (event.game !== key) return;
+      replayed = applyEvent(replayed, event);
+      const actual = withoutNow(room.snapshot(key));
+      // A switch event leaves the snapshot (and its seq) untouched by design.
+      if (event.kind === 'switch') actual.seq = replayed.seq;
+      assert.deepEqual(withoutNow(replayed), actual, `snapshot differs after a ${event.kind} event (seq ${event.seq})`);
+      checked += 1;
+    });
 
     room.guess(a.name, '甲');
     clock.t += 500;
@@ -81,8 +92,7 @@ for (const key of KEYS) {
     if (hinted) assert.ok(kinds.has('hint'));
     assert.ok(events.some((e) => e.kind === 'switch'));
 
-    const replayed = events.filter((e) => e.game === key).reduce(applyEvent, first);
-    assert.deepEqual(withoutNow(replayed), withoutNow(room.snapshot(key)));
+    assert.ok(checked >= 10, 'every event of the game should have been compared');
   });
 }
 
