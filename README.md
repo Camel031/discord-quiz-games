@@ -386,7 +386,13 @@ npx wrangler dev                # 本機起 Worker，預設 http://127.0.0.1:878
 
 也可以用 `npm run test:worker` 和 `npm run dev`。
 
-`.dev.vars` 一定要先存在，而且不進版控（已列在 `.gitignore`）。wrangler dev 靠它讀本機的變數，開發時內容只要一行 `DEV_MODE=1`。wrangler 在 `.dev.vars` 不存在時不會有 `DEV_MODE`，之後依賴它的開發用路徑（`/dev/*`）就不會開，所以要在第一次跑 wrangler 或 vitest 之前建好。vitest 另外把 `DISCORD_TOKEN` 固定成空字串，測試不會用到真正的 token。
+`.dev.vars` 一定要在第一次跑 wrangler 或 vitest 之前建好，而且不進版控（已列在 `.gitignore`）。原因是 `.dev.vars` 不存在時，wrangler 會退而去讀 `.env`，那裡放的是獨立 bot 的真實 Discord token，會被載進本機的 Worker。建立方式，在 `W:\home\camel0311\code\Game` 底下：
+
+```powershell
+Set-Content -Path .dev.vars -Value 'DEV_MODE=1'
+```
+
+（或在 WSL 裡執行 `printf 'DEV_MODE=1\n' > .dev.vars`。）內容只要這一行，之後依賴 `DEV_MODE` 的開發用路徑（`/dev/*`）才會開。vitest 另外把 `DISCORD_TOKEN` 固定成空字串，測試不會用到真正的 token。
 
 在 UNC 對應的磁碟機上跑 wrangler dev 有三個已知狀況：
 
