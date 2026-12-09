@@ -1,5 +1,6 @@
 import { createLocalRoom } from '../shared/localroom.js';
 import { createRemoteRoom } from '../shared/remoteroom.js';
+import { forgetHostSecret, takeHostSecret } from './hostsecret.js';
 
 // Shell page: one tab per game, one iframe per game, the single Discord bridge connection, and
 // the local room that matches answers and keeps the state of every game. A game page only shows
@@ -14,6 +15,8 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
   const REGISTRY_URL = '/shell/games.json';
   const PUBLIC_PATH = /^\/r\/([a-z0-9]{10})\/?$/;
   const VIEWER_TAB_TITLE = '由主持人切換';
+  // Public mode: viewers cannot start a bot, so they only get told to come back later.
+  const PUBLIC_LOAD_ERROR = '載入失敗，請稍後重新整理頁面。';
   const publicMatch = PUBLIC_PATH.exec(location.pathname);
 
   const tabsEl = document.getElementById('tabs');
@@ -30,14 +33,24 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
   const roomLoads = new Map(); // key -> promise while that game's rules and answers load
   let current = null;
   const room = publicMatch ? null : createLocalRoom({ current });
-  // The host secret is in the URL fragment, which the browser never sends to a server.
-  const remote = publicMatch
-    ? createRemoteRoom({ code: publicMatch[1], token: new URLSearchParams(location.hash.slice(1)).get('host') })
-    : null;
+  // The host secret comes in the URL fragment, which the browser never sends to a server, and moves
+  // to sessionStorage at once so it is not left on a shared screen (shell/hostsecret.js).
+  const storage = publicMatch ? sessionStorageOrNull() : null;
+  let hostSecret = publicMatch ? takeHostSecret(publicMatch[1], { location, history, storage }) : null;
+  const remote = publicMatch ? createRemoteRoom({ code: publicMatch[1], token: hostSecret }) : null;
   let listFailed = false; // the game list did not load: its error stays on screen
   let roomOver = false; // public mode: the room ended or is gone, so the games are hidden
   let bridge = null;
   let discordStatus = { text: '連線中', kind: '' };
+
+  function sessionStorageOrNull() {
+    try {
+      return window.sessionStorage;
+    } catch (err) {
+      console.error('[shell] sessionStorage is not available, so a reload of the host page opens it as a viewer', err);
+      return null;
+    }
+  }
 
   // ---------- talking to the games ----------
 
@@ -478,7 +491,7 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
     } catch (err) {
       console.error('[shell] failed to load the game list', err);
       listFailed = true;
-      showMessage(`無法載入遊戲列表（${err.message}）。請確認 bot 正在執行，然後重新整理頁面。`, 'error');
+      showMessage(remote ? PUBLIC_LOAD_ERROR : `無法載入遊戲列表（${err.message}）。請確認 bot 正在執行，然後重新整理頁面。`, 'error');
       return;
     }
     const entries = validEntries(list);
@@ -517,6 +530,11 @@ import { createRemoteRoom } from '../shared/remoteroom.js';
   if (remote) {
     remote.onEnded(showRoomOver);
     remote.onStatus((text, kind) => {
+      // The room refused the secret (4003) and the page went on as a viewer: a reload must not try it again.
+      if (hostSecret && remote.role !== 'host') {
+        forgetHostSecret(publicMatch[1], storage);
+        hostSecret = null;
+      }
       setDiscordStatus(text, kind);
       // Before the first snapshot no game page exists to show the status, so the stage does.
       if (!remote.current && !roomOver && !listFailed) showMessage(text, kind === 'off' ? 'error' : '');

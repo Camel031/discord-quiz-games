@@ -6,8 +6,9 @@
   <title>Discord 猜謎遊戲</title>
   <link rel="stylesheet" href="/shell/shell.css">
   <script src="/shared/gamekit.js" defer></script>
-  <!-- Fires when shell.js or a file it imports cannot be fetched; the page would otherwise stay on its loading text. -->
-  <script type="module" src="/shell/shell.js" onerror="console.error('[shell] shell.js or a file it imports failed to load'); const m = document.getElementById('shellMessage'); m.textContent = '無法載入頁面程式。請確認 bot 正在執行，然後重新整理頁面。'; m.className = 'message error';"></script>
+  <!-- Fires when shell.js or a file it imports cannot be fetched; the page would otherwise stay on its loading text.
+       A public room page (/r/<code>) has no bot to check, so its viewers only get told to reload later. -->
+  <script type="module" src="/shell/shell.js" onerror="console.error('[shell] shell.js or a file it imports failed to load'); const m = document.getElementById('shellMessage'); m.textContent = /^\/r\/[a-z0-9]{10}\/?$/.test(location.pathname) ? '載入失敗，請稍後重新整理頁面。' : '無法載入頁面程式。請確認 bot 正在執行，然後重新整理頁面。'; m.className = 'message error';"></script>
 </head>
 <body>
   <nav id="tabs" class="tabs" aria-label="遊戲"></nav>
