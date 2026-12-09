@@ -1,3 +1,4 @@
+import { handleInteraction } from './interactions.js';
 import { findOpenRoom, openRoom, roomName } from './registry.js';
 
 export { RoomDO } from './room.js';
@@ -113,7 +114,7 @@ async function devRoutes(request, env) {
   return json(await roomStub(env, room).chatMessage({ messageId, guildId, channelId, authorId, name, content }));
 }
 
-async function route(request, env) {
+async function route(request, env, ctx) {
   const { pathname } = new URL(request.url);
   if (request.method === 'GET') {
     const page = pathname.match(ROOM_PAGE);
@@ -122,6 +123,9 @@ async function route(request, env) {
     if (socket) return roomSocket(request, env, socket[1]);
     const image = pathname.match(FESTIVAL_IMAGE);
     if (image) return festivalImage(request, env, image[1]);
+  }
+  if (pathname === '/interactions') {
+    return request.method === 'POST' ? handleInteraction(request, env, ctx) : new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
   }
   if (/^\/dev\//.test(pathname) && env.DEV_MODE === '1') return devRoutes(request, env);
   if (WORKER_FIRST.some((re) => re.test(pathname))) return notFound();

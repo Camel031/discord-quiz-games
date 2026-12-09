@@ -1,0 +1,238 @@
+import { env } from 'cloudflare:workers';
+import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { devRecorder } from '../../worker/discord.js';
+import worker from '../../worker/index.js';
+import { roomName } from '../../worker/registry.js';
+import { applySchema } from './helpers.js';
+
+const ORIGIN = 'https://quiz.example';
+const MANAGE = '16';
+const BOT_OK = String(1024 + 2048 + 64 + 65536);
+const BOT_NO_REACTIONS = String(1024 + 2048 + 65536);
+
+const toHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+let keys;
+let publicKey;
+
+beforeAll(async () => {
+  await applySchema(env.DB);
+  keys = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
+  publicKey = toHex(await crypto.subtle.exportKey('raw', keys.publicKey));
+});
+beforeEach(() => devRecorder.clear());
+
+async function sign(body, timestamp = '1700000000') {
+  const data = new TextEncoder().encode(timestamp + body);
+  return toHex(await crypto.subtle.sign('Ed25519', keys.privateKey, data));
+}
+
+/** Send a signed interaction through worker.fetch and wait for the deferred work. */
+async function interact(payload, { signature, method = 'POST', raw } = {}) {
+  const body = raw ?? JSON.stringify(payload);
+  const headers = {
+    'X-Signature-Ed25519': signature ?? (await sign(body)),
+    'X-Signature-Timestamp': '1700000000',
+  };
+  const ctx = createExecutionContext();
+  const init = method === 'POST' ? { method, headers, body } : { method, headers };
+  const res = await worker.fetch(
+    new Request(`${ORIGIN}/interactions`, init),
+    { ...env, DISCORD_PUBLIC_KEY: publicKey, DISCORD_APP_ID: 'app' },
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return res;
+}
+
+let counter = 0;
+function command(name, { options, permissions = MANAGE, appPermissions = BOT_OK, userId = 'user-1', guildId, channelId } = {}) {
+  counter += 1;
+  return {
+    type: 2,
+    token: `token-${counter}`,
+    guild_id: guildId,
+    channel_id: channelId,
+    member: { permissions, user: { id: userId } },
+    app_permissions: appPermissions,
+    data: { name, options },
+  };
+}
+
+const calls = (method) => devRecorder.calls.filter((c) => c.method === method);
+const edits = () => calls('editOriginal').map((c) => c.args[1].content);
+const openRows = (guildId) =>
+  env.DB.prepare('SELECT code, channel_id, ended_at FROM rooms WHERE guild_id = ?').bind(guildId).all().then((r) => r.results);
+
+describe('interactions endpoint', () => {
+  it('bad signatures get 401', async () => {
+    const body = JSON.stringify({ type: 1 });
+    expect((await interact(null, { raw: body, signature: 'ab'.repeat(64) })).status).toBe(401);
+    expect((await interact(null, { raw: body, signature: 'zz' })).status).toBe(401);
+  });
+
+  it('bad json after a valid signature gets 400, other methods 405', async () => {
+    expect((await interact(null, { raw: 'not json' })).status).toBe(400);
+    expect((await interact(null, { method: 'GET' })).status).toBe(405);
+  });
+
+  it('ping gets pong', async () => {
+    const res = await interact({ type: 1 });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ type: 1 });
+  });
+
+  it('commands need a server', async () => {
+    const res = await interact(command('start'));
+    expect(await res.json()).toMatchObject({ type: 4, data: { flags: 64, content: 'Use this command in a server channel.' } });
+  });
+
+  it('start needs manage channels', async () => {
+    const res = await interact(command('start', { permissions: '0', guildId: 'g-perm', channelId: 'c-perm' }));
+    const json = await res.json();
+    expect(json.type).toBe(4);
+    expect(json.data.flags).toBe(64);
+    expect(json.data.content).toBe('You need the Manage Channels permission to host here.');
+    expect(json.data.allowed_mentions).toEqual({ parse: [] });
+  });
+
+  it("start lists the bot's missing permissions", async () => {
+    const res = await interact(command('start', { appPermissions: BOT_NO_REACTIONS, guildId: 'g-bot', channelId: 'c-bot' }));
+    const json = await res.json();
+    expect(json.type).toBe(4);
+    expect(json.data.content).toBe('I am missing these permissions in this channel: Add Reactions');
+  });
+
+  it('start opens a room', async () => {
+    const res = await interact(command('start', { guildId: 'g-open', channelId: 'c-open' }));
+    const json = await res.json();
+    expect(json).toMatchObject({ type: 5, data: { flags: 64 } });
+    const [post] = calls('postMessage');
+    expect(post.args[0]).toBe('c-open');
+    expect(post.args[1]).toMatch(/^Quiz room open: .+\nWatch: https:\/\/quiz\.example\/r\/[a-z0-9]{10}\nType your answers in this channel\.$/);
+    expect(post.args[1]).not.toContain('#host=');
+    const [edit] = calls('editOriginal');
+    expect(edit.args[0]).toMatch(/^token-/);
+    expect(edit.args[1].content).toMatch(/^Host link \(keep it private\): https:\/\/quiz\.example\/r\/[a-z0-9]{10}#host=[A-Za-z0-9_-]{43}\nUse \/host to get a new link\.$/);
+    const rows = await openRows('g-open');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].ended_at).toBeNull();
+  });
+
+  it('a second start points to the open room', async () => {
+    await interact(command('start', { guildId: 'g-twice', channelId: 'c-twice' }));
+    devRecorder.clear();
+    const res = await interact(command('start', { guildId: 'g-twice', channelId: 'c-twice' }));
+    expect((await res.json()).type).toBe(5);
+    expect(edits()[0]).toMatch(/^There is already a room in this channel: https:\/\/quiz\.example\/r\/[a-z0-9]{10}$/);
+    expect(calls('postMessage')).toHaveLength(0);
+  });
+
+  it('start reports a full server', async () => {
+    for (const c of ['a', 'b', 'c']) await interact(command('start', { guildId: 'g-full', channelId: `c-full-${c}` }));
+    devRecorder.clear();
+    await interact(command('start', { guildId: 'g-full', channelId: 'c-full-d' }));
+    expect(edits()).toEqual(['This server already has 3 rooms running. End one with /end first.']);
+  });
+
+  it('a failed room open frees the channel and reports an error', async () => {
+    const guildId = 'g-fail';
+    const channelId = 'c-fail';
+    // A room already open on the Durable Object makes the open call inside /start throw.
+    await env.ROOM.getByName(roomName(guildId, channelId)).open({
+      code: 'zzzzzzzzzz', guildId, channelId, hostUserId: 'x', game: 'universities', now: Date.now(),
+    });
+    const res = await interact(command('start', { guildId, channelId }));
+    expect((await res.json()).type).toBe(5);
+    expect(edits()).toEqual(['Something went wrong. Please try again.']);
+    expect(calls('postMessage')).toHaveLength(0);
+    const rows = await openRows(guildId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].ended_at).not.toBeNull();
+  });
+
+  it('host rotates the secret', async () => {
+    const guildId = 'g-host';
+    const channelId = 'c-host';
+    await interact(command('start', { guildId, channelId }));
+    const oldSecret = edits()[0].match(/#host=([A-Za-z0-9_-]{43})/)[1];
+    devRecorder.clear();
+
+    const res = await interact(command('host', { guildId, channelId }));
+    expect(await res.json()).toMatchObject({ type: 5, data: { flags: 64 } });
+    const text = edits()[0];
+    expect(text).toMatch(/^New host link \(the old one stops working\): https:\/\/quiz\.example\/r\/[a-z0-9]{10}#host=/);
+    expect(text).not.toContain(oldSecret);
+
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    const upgrade = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket' } });
+    const ws = upgrade.webSocket;
+    const closed = new Promise((resolve) => ws.addEventListener('close', (e) => resolve(e.code)));
+    ws.accept();
+    ws.send(JSON.stringify({ type: 'hello', role: 'host', token: oldSecret }));
+    expect(await closed).toBe(4003);
+  });
+
+  it('only managers or the room host may end, switch or rotate', async () => {
+    const guildId = 'g-auth';
+    const channelId = 'c-auth';
+    await interact(command('start', { guildId, channelId, userId: 'owner' }));
+    devRecorder.clear();
+    await interact(command('end', { guildId, channelId, permissions: '0', userId: 'stranger' }));
+    expect(edits()).toEqual(['You need the Manage Channels permission to host here.']);
+    devRecorder.clear();
+    await interact(command('game', { guildId, channelId, permissions: '0', userId: 'owner', options: [{ name: 'game', type: 3, value: 'livehouses' }] }));
+    expect(edits()[0]).toMatch(/^Switched to /);
+  });
+
+  it('commands without a room say so', async () => {
+    for (const name of ['end', 'host']) {
+      devRecorder.clear();
+      await interact(command(name, { guildId: 'g-none', channelId: 'c-none' }));
+      expect(edits()).toEqual(['There is no room in this channel.']);
+    }
+  });
+
+  it('game switches the game', async () => {
+    const guildId = 'g-game';
+    const channelId = 'c-game';
+    await interact(command('start', { guildId, channelId }));
+    devRecorder.clear();
+    await interact(command('game', { guildId, channelId, options: [{ name: 'game', type: 3, value: 'festivals' }] }));
+    expect(edits()[0]).toMatch(/^Switched to .+\.$/);
+    expect((await env.ROOM.getByName(roomName(guildId, channelId)).info()).current).toBe('festivals');
+  });
+
+  it('end closes the room', async () => {
+    const guildId = 'g-end';
+    const channelId = 'c-end';
+    await interact(command('start', { guildId, channelId }));
+    devRecorder.clear();
+    const res = await interact(command('end', { guildId, channelId }));
+    expect((await res.json()).type).toBe(5);
+    expect(edits()).toEqual(['Room ended.']);
+    const rows = await openRows(guildId);
+    expect(rows[0].ended_at).not.toBeNull();
+    expect(calls('postMessage').some((c) => c.args[0] === channelId && c.args[1].startsWith('Room ended. Results:'))).toBe(true);
+  });
+
+  it('rooms lists the open rooms', async () => {
+    const guildId = 'g-list';
+    await interact(command('rooms', { guildId, channelId: 'c-x' }));
+    expect(edits()).toEqual(['No rooms are running in this server.']);
+    await interact(command('start', { guildId, channelId: 'c-list-1' }));
+    devRecorder.clear();
+    await interact(command('rooms', { guildId, channelId: 'c-x', permissions: '0' }));
+    const lines = edits()[0].split('\n');
+    expect(lines[0]).toBe('Rooms in this server:');
+    expect(lines[1]).toMatch(/^<#c-list-1>: .+, 0 watching, https:\/\/quiz\.example\/r\/[a-z0-9]{10}$/);
+  });
+
+  it('help names the games', async () => {
+    const res = await interact(command('help'));
+    const json = await res.json();
+    expect(json.type).toBe(4);
+    expect(json.data.flags).toBe(64);
+    for (const key of ['universities', 'livehouses', 'festivals']) expect(json.data.content).toContain(key);
+  });
+});

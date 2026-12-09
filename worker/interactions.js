@@ -1,0 +1,184 @@
+import { PERMISSIONS, REQUIRED_BOT_PERMISSIONS } from './commands.js';
+import { getDiscord } from './discord.js';
+import { GAMES, gameByKey } from './games.js';
+import { closeRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
+import { verifyDiscordRequest } from './verify.js';
+
+const PONG = 1;
+const MESSAGE = 4;
+const DEFERRED = 5;
+const EPHEMERAL = 64;
+const NO_MENTIONS = { parse: [] };
+
+const NEED_SERVER = 'Use this command in a server channel.';
+const NEED_MANAGE = 'You need the Manage Channels permission to host here.';
+const NO_ROOM = 'There is no room in this channel.';
+const FAILED = 'Something went wrong. Please try again.';
+
+const reply = (content) =>
+  Response.json({ type: MESSAGE, data: { content, flags: EPHEMERAL, allowed_mentions: NO_MENTIONS } });
+const deferred = () => Response.json({ type: DEFERRED, data: { flags: EPHEMERAL, allowed_mentions: NO_MENTIONS } });
+
+function parseBits(value) {
+  try {
+    return BigInt(value ?? '0');
+  } catch {
+    return 0n;
+  }
+}
+
+const has = (bits, flag) => (bits & flag) === flag;
+
+function helpText() {
+  return [
+    'Quiz commands:',
+    '/start [game]: open a quiz room in this channel',
+    '/end: end the room in this channel',
+    '/game <game>: switch the game',
+    '/host: get a new host link (the old one stops working)',
+    '/rooms: list the rooms running in this server',
+    '/help: show this message',
+    'Games:',
+    ...GAMES.map((game) => `${game.key}: ${game.title}`),
+  ].join('\n');
+}
+
+const viewerUrl = (origin, code) => `${origin}/r/${code}`;
+const roomStub = (env, guildId, channelId) => env.ROOM.getByName(roomName(guildId, channelId));
+
+async function startRoom({ env, discord, interaction, origin, hostUserId }) {
+  const { guild_id: guildId, channel_id: channelId, token } = interaction;
+  const key = interaction.data.options?.find((o) => o.name === 'game')?.value ?? GAMES[0].key;
+  const game = gameByKey(key);
+  if (!game) return discord.editOriginal(token, { content: 'Unknown game.' });
+
+  const now = Date.now();
+  const opened = await openRoom(env.DB, { guildId, channelId, hostUserId, now });
+  if (opened.existing) {
+    return discord.editOriginal(token, {
+      content: `There is already a room in this channel: ${viewerUrl(origin, opened.existing)}`,
+    });
+  }
+  if (opened.full === 'guild') {
+    return discord.editOriginal(token, { content: 'This server already has 3 rooms running. End one with /end first.' });
+  }
+  if (opened.full) {
+    return discord.editOriginal(token, { content: 'The service is busy. Please try again later.' });
+  }
+
+  const { code } = opened;
+  let hostSecret;
+  try {
+    ({ hostSecret } = await roomStub(env, guildId, channelId).open({
+      code, guildId, channelId, hostUserId, game: game.key, now,
+    }));
+  } catch (err) {
+    // No room stands behind the D1 row, so free the channel before reporting.
+    await closeRoom(env.DB, code, Date.now());
+    throw err;
+  }
+  const url = viewerUrl(origin, code);
+  await discord.postMessage(channelId, `Quiz room open: ${game.title}\nWatch: ${url}\nType your answers in this channel.`);
+  await discord.editOriginal(token, {
+    content: `Host link (keep it private): ${url}#host=${hostSecret}\nUse /host to get a new link.`,
+  });
+}
+
+async function roomCommand({ env, discord, interaction, origin, name, hostUserId, privileged }) {
+  const { guild_id: guildId, channel_id: channelId, token } = interaction;
+  const edit = (content) => discord.editOriginal(token, { content });
+
+  if (name === 'rooms') {
+    const rooms = await listOpenRooms(env.DB, guildId);
+    if (rooms.length === 0) return edit('No rooms are running in this server.');
+    const lines = await Promise.all(
+      rooms.map(async (room) => {
+        const info = await roomStub(env, room.guildId, room.channelId).info();
+        const title = gameByKey(info.current)?.title ?? 'ended';
+        return `<#${room.channelId}>: ${title}, ${info.viewers} watching, ${viewerUrl(origin, room.code)}`;
+      }),
+    );
+    return edit(['Rooms in this server:', ...lines].join('\n'));
+  }
+
+  const room = await findOpenRoomInChannel(env.DB, guildId, channelId);
+  if (!room) return edit(NO_ROOM);
+  if (!privileged && room.hostUserId !== hostUserId) return edit(NEED_MANAGE);
+  const stub = roomStub(env, guildId, channelId);
+
+  if (name === 'end') {
+    await stub.end('command');
+    return edit('Room ended.');
+  }
+  if (name === 'game') {
+    const game = gameByKey(interaction.data.options?.find((o) => o.name === 'game')?.value);
+    if (!game) return edit('Unknown game.');
+    await stub.hostCommand({ action: 'switch', game: game.key });
+    return edit(`Switched to ${game.title}.`);
+  }
+  const { hostSecret } = await stub.rotateHostSecret();
+  return edit(`New host link (the old one stops working): ${viewerUrl(origin, room.code)}#host=${hostSecret}`);
+}
+
+export async function handleInteraction(request, env, ctx) {
+  const body = await request.text();
+  const valid = await verifyDiscordRequest({
+    publicKey: env.DISCORD_PUBLIC_KEY,
+    signature: request.headers.get('X-Signature-Ed25519'),
+    timestamp: request.headers.get('X-Signature-Timestamp'),
+    body,
+  });
+  if (!valid) return new Response('Invalid request signature', { status: 401 });
+
+  let interaction;
+  try {
+    interaction = JSON.parse(body);
+  } catch {
+    return new Response('Invalid JSON', { status: 400 });
+  }
+  if (interaction?.type === 1) return Response.json({ type: PONG });
+  if (interaction?.type !== 2 || typeof interaction.data?.name !== 'string') {
+    return new Response('Unsupported interaction', { status: 400 });
+  }
+
+  const name = interaction.data.name;
+  if (name === 'help') return reply(helpText());
+  if (!interaction.guild_id) return reply(NEED_SERVER);
+
+  const hostUserId = interaction.member?.user?.id ?? null;
+  const privileged = (() => {
+    const bits = parseBits(interaction.member?.permissions);
+    return has(bits, PERMISSIONS.MANAGE_CHANNELS) || has(bits, PERMISSIONS.ADMINISTRATOR);
+  })();
+  const origin = new URL(request.url).origin;
+  const discord = getDiscord(env);
+  const context = { env, discord, interaction, origin, name, hostUserId, privileged };
+
+  let job;
+  if (name === 'start') {
+    if (!privileged) return reply(NEED_MANAGE);
+    const appBits = parseBits(interaction.app_permissions);
+    const missing = has(appBits, PERMISSIONS.ADMINISTRATOR)
+      ? []
+      : REQUIRED_BOT_PERMISSIONS.filter(({ bit }) => !has(appBits, bit)).map(({ name: label }) => label);
+    if (missing.length > 0) return reply(`I am missing these permissions in this channel: ${missing.join(', ')}`);
+    job = startRoom(context);
+  } else if (['end', 'game', 'host', 'rooms'].includes(name)) {
+    // The room's own host is only known after a D1 lookup, which runs after the deferred reply.
+    job = roomCommand(context);
+  } else {
+    return reply('Unknown command.');
+  }
+
+  ctx.waitUntil(
+    job.catch(async (err) => {
+      console.error(`interaction /${name} failed: ${err?.message ?? err}`);
+      try {
+        await discord.editOriginal(interaction.token, { content: FAILED });
+      } catch (editErr) {
+        console.error(`interaction /${name} could not report the failure: ${editErr?.message ?? editErr}`);
+      }
+    }),
+  );
+  return deferred();
+}
