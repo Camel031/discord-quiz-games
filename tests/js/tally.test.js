@@ -65,3 +65,27 @@ test('the tally survives a JSON round trip', () => {
   recordGuess(tally, 'tra', '1', 'alice', result(2, 'correct'));
   assert.deepEqual(JSON.parse(JSON.stringify(tally)), tally);
 });
+
+// Expected orders come from scores.Scoreboard.top and top_repeats (Python) run on the same records.
+test('ties keep insertion order with snowflake-sized ids, like scores.py', () => {
+  const ids = {
+    zed: '900000000000000003', amy: '100000000000000002', bob: '500000000000000001',
+    cat: '300000000000000004', dan: '700000000000000005',
+  };
+  const tally = {};
+  const rec = (name, gained, status) => recordGuess(tally, 'g', ids[name], name, { gained, status });
+  rec('zed', 2, 'correct');
+  rec('amy', 2, 'correct');
+  rec('bob', 1, 'correct');
+  rec('bob', 1, 'correct');
+  rec('cat', 2, 'correct');
+  rec('cat', 0, 'wrong');
+  rec('dan', 0, 'already');
+  rec('zed', 0, 'already');
+  rec('amy', 0, 'already');
+  rec('bob', 0, 'already');
+  rec('cat', 0, 'already');
+  // All four have 2 points; bob has more correct, zed and amy tie on tries and keep insertion order.
+  assert.deepEqual(topPlayers(tally, 'g', 10).map((s) => s.name), ['bob', 'zed', 'amy', 'cat']);
+  assert.deepEqual(topRepeats(tally, 'g', 10).map((s) => s.name), ['zed', 'amy', 'bob', 'cat', 'dan']);
+});

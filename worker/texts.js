@@ -47,10 +47,14 @@ export function leaderboardText(game, tally, progress, n = 10) {
 }
 
 /**
- * The text posted when a room ends. summary is a list of { game, found, total, top } where
- * top holds the ranking rows ({ name, points, correct, attempts }) of that game.
+ * The text posted when a room ends. summary is { games: [{ key, title, found, total, top }] }
+ * where top holds the ranking rows ({ name, points, correct, attempts }) of that game. The
+ * header uses title, or the game's label when there is none.
  */
-export function roomSummaryText(summary) {
-  const sections = summary.map(({ game, found, total, top }) => rankingText(boardHeader(game, [found, total]), top));
+export function roomSummaryText({ games }) {
+  const sections = games.map(({ key, title, found, total, top }) => {
+    const header = `${title || gameLabel(key)} leaderboard (unlocked ${found}/${total})`;
+    return rankingText(header, top);
+  });
   return ['Room ended. Results:', ...sections].join('\n');
 }

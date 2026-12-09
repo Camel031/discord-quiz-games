@@ -74,14 +74,16 @@ test('leaderboardText skips the repeats section when nobody repeated', () => {
 });
 
 test('roomSummaryText lists each game with its top players', () => {
-  const summary = [
-    { game: 'universities', found: 7, total: 20, top: [{ name: 'A', points: 3, correct: 3, attempts: 4 }] },
-    { game: 'festivals', found: 0, total: 5, top: [] },
-  ];
+  const summary = {
+    games: [
+      { key: 'universities', title: 'Uni title', found: 7, total: 20, top: [{ name: 'A', points: 3, correct: 3, attempts: 4 }] },
+      { key: 'festivals', found: 0, total: 5, top: [] },
+    ],
+  };
   assert.equal(
     roomSummaryText(summary),
     'Room ended. Results:\n'
-      + 'Taiwan universities leaderboard (unlocked 7/20)\n```\n 1. A  3 pts  (3 correct / 4 tries)\n```\n'
+      + 'Uni title leaderboard (unlocked 7/20)\n```\n 1. A  3 pts  (3 correct / 4 tries)\n```\n'
       + 'Taiwan music festivals leaderboard (unlocked 0/5)\nNo correct answers yet.',
   );
 });
