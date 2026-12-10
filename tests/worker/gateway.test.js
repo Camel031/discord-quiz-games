@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { GATEWAY_URL, INTENTS, nextUtcDayAt, utcDay } from '../../worker/gatewaycore.js';
 import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
@@ -323,10 +323,12 @@ describe('gateway checks and limits', () => {
     const cap = Math.floor(IDENTIFY_DAILY_BUDGET / Number(env.GATEWAY_SHARDS));
     const stub = env.GATEWAY.getByName('gateway:test-identify-cap');
     const sockets = await useFakeSockets(stub);
+    await stub.register(guildId, channelId);
+    // Used up after the socket opened (as for a reconnect, which the alarm opens without asking),
+    // so the cap is found at Hello.
     await runInDurableObject(stub, (instance, state) => {
       state.storage.kv.put('identify', { day: utcDay(Date.now()), count: cap });
     });
-    await stub.register(guildId, channelId);
     await hello(stub, sockets[0]);
     expect(sockets[0].sent.map((p) => p.op)).not.toContain(2);
     expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([1000]);
@@ -346,6 +348,69 @@ describe('gateway checks and limits', () => {
     await hello(stub, sockets[1]);
     expect(sockets[1].sent[0].op).toBe(2);
     expect(await stub.status()).toMatchObject({ connected: true, identifiesToday: 1 });
+  });
+
+  it('a register during a pending reconnect does not connect early', async () => {
+    const guildId = '1000000000000000025';
+    const stub = env.GATEWAY.getByName('gateway:test-register-backoff');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.random = () => 0.5;
+    });
+    await stub.register(guildId, '2000000000000000027');
+    await hello(stub, sockets[0]);
+    // A third invalid session in a row waits about a minute before identifying again.
+    await runInDurableObject(stub, (instance) => {
+      instance.session = { ...instance.session, invalidStreak: 2 };
+    });
+    await receive(stub, sockets[0], { op: 9, d: false });
+    const pending = await alarmOf(stub);
+    expect(pending - Date.now()).toBeGreaterThan(30_000);
+
+    await stub.register(guildId, '2000000000000000028');
+    expect(sockets).toHaveLength(1);
+    expect(await alarmOf(stub)).toBe(pending);
+    // An eviction does not lose the wait.
+    await evictDurableObject(stub);
+    const after = await useFakeSockets(stub);
+    await stub.register(guildId, '2000000000000000029');
+    expect(after).toHaveLength(0);
+    expect(await alarmOf(stub)).toBe(pending);
+    expect((await stub.status()).channels).toBe(3);
+
+    await runDurableObjectAlarm(stub);
+    expect(after).toHaveLength(1);
+    expect(after[0].url).toBe(GATEWAY_URL);
+  });
+
+  it('a register after an eviction while capped opens no socket', async () => {
+    const guildId = '1000000000000000026';
+    const cap = Math.floor(IDENTIFY_DAILY_BUDGET / Number(env.GATEWAY_SHARDS));
+    const stub = env.GATEWAY.getByName('gateway:test-identify-cap-evicted');
+    await runInDurableObject(stub, (instance, state) => {
+      state.storage.kv.put('identify', { day: utcDay(Date.now()), count: cap });
+    });
+    const capLines = vi.spyOn(console, 'error');
+    try {
+      await evictDurableObject(stub);
+      const sockets = await useFakeSockets(stub);
+      await stub.register(guildId, '2000000000000000030');
+      expect(sockets).toHaveLength(0);
+      expect(await alarmOf(stub)).toBe(nextUtcDayAt(Date.now()));
+      expect(await stub.status()).toMatchObject({ connected: false, channels: 1, identifiesToday: cap });
+
+      // Already waiting for the next day: later registers, even after another eviction, stay quiet.
+      await evictDurableObject(stub);
+      const again = await useFakeSockets(stub);
+      await stub.register(guildId, '2000000000000000031');
+      await stub.register(guildId, '2000000000000000032');
+      expect(again).toHaveLength(0);
+      expect(await alarmOf(stub)).toBe(nextUtcDayAt(Date.now()));
+      const lines = capLines.mock.calls.filter(([text]) => String(text).startsWith('[gateway] daily identify cap reached'));
+      expect(lines).toHaveLength(1);
+    } finally {
+      capLines.mockRestore();
+    }
   });
 
   it('a resume is not counted against the identify cap', async () => {

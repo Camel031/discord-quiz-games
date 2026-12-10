@@ -25,8 +25,9 @@ const IDENTIFY_CAP = 'identify-cap';
  * Holds the Discord Gateway connection for one shard and forwards chat messages to the rooms
  * registered here. Storage (ctx.storage.kv): channels (roomName array), session
  * ({ sessionId, resumeUrl, seq }), shard, identify ({ day, count }: Identify calls on that UTC
- * day) and reconciledAt (the last check of the channels against their rooms). The constructor
- * never opens a socket; register and alarm do. All timing uses the DO alarm.
+ * day), reconciledAt (the last check of the channels against their rooms) and reconnectAt (the
+ * time of a delayed connect that is waiting for its alarm). The constructor never opens a socket;
+ * register and alarm do. All timing uses the DO alarm.
  */
 export class GatewayDO extends DurableObject {
   constructor(ctx, env) {
@@ -84,8 +85,22 @@ export class GatewayDO extends DurableObject {
     this.channels.add(roomName(guildId, channelId));
     this.#saveChannels();
     if (!this.#hasToken() || this.stopped !== null) return;
-    if (this.ws === null) this.#connect();
-    await this.#scheduleCheck(Date.now());
+    if (this.ws === null) {
+      const now = Date.now();
+      // A delayed connect (a reconnect backoff or the identify cap) keeps its time; its alarm connects.
+      if ((this.ctx.storage.kv.get('reconnectAt') ?? 0) > now) return;
+      if (this.session.sessionId === null) {
+        // Checked without counting: the Identify itself is counted at Hello.
+        const stored = this.ctx.storage.kv.get('identify') ?? null;
+        if (!countIdentify(stored, now, this.#identifyCap()).allowed) {
+          await this.#stopForCap(now, stored?.count ?? 0);
+          return;
+        }
+      }
+      this.#connect();
+    }
+    // A socket that failed to open left a reconnect alarm, which must stay.
+    if (this.ws !== null) await this.#scheduleCheck(Date.now());
   }
 
   async unregister(guildId, channelId) {
@@ -101,6 +116,7 @@ export class GatewayDO extends DurableObject {
     this.session = newSession(null);
     this.stopped = null;
     this.#saveSession();
+    this.ctx.storage.kv.delete('reconnectAt');
     await this.ctx.storage.deleteAlarm();
   }
 
@@ -112,6 +128,7 @@ export class GatewayDO extends DurableObject {
 
   // Open a socket; the handshake continues when Hello arrives.
   #connect() {
+    this.ctx.storage.kv.delete('reconnectAt');
     this.session = { ...this.session, heartbeatMs: null, nextBeatAt: null, awaitingAck: false };
     this.openedAt = Date.now();
     this.#log('connect', { mode: this.session.sessionId ? 'resume' : 'identify' });
@@ -157,7 +174,14 @@ export class GatewayDO extends DurableObject {
       return;
     }
     console.log(JSON.stringify({ gateway: this.shard, event: 'close', closed: code, next, delayMs }));
-    this.#background(this.ctx.storage.setAlarm(Date.now() + delayMs));
+    this.#background(this.#scheduleConnect(Date.now() + delayMs));
+  }
+
+  // A delayed connect: a reconnect backoff or the identify cap. Its time is stored with the alarm,
+  // so a register before then, even after an eviction, neither connects early nor moves the alarm.
+  #scheduleConnect(at) {
+    this.ctx.storage.kv.put('reconnectAt', at);
+    return this.ctx.storage.setAlarm(at);
   }
 
   #background(promise) {
@@ -202,10 +226,9 @@ export class GatewayDO extends DurableObject {
    * the socket closes and the shard stays stopped until the next UTC day's alarm.
    */
   #countIdentify(now) {
-    const cap = Math.floor(IDENTIFY_DAILY_BUDGET / Number(this.env.GATEWAY_SHARDS));
     let result;
     try {
-      result = countIdentify(this.ctx.storage.kv.get('identify') ?? null, now, cap);
+      result = countIdentify(this.ctx.storage.kv.get('identify') ?? null, now, this.#identifyCap());
       if (result.allowed) this.ctx.storage.kv.put('identify', result.counter);
     } catch (err) {
       // Not counted, so not sent: the alarm's Hello timeout replaces this socket and tries again.
@@ -213,13 +236,22 @@ export class GatewayDO extends DurableObject {
       return false;
     }
     if (result.allowed) return true;
+    this.#background(this.#stopForCap(now, result.counter?.count ?? 0));
+    return false;
+  }
+
+  #identifyCap() {
+    return Math.floor(IDENTIFY_DAILY_BUDGET / Number(this.env.GATEWAY_SHARDS));
+  }
+
+  // The day's share is used up: no socket and one log line; the next UTC day's alarm connects.
+  #stopForCap(now, count) {
     const resumeAt = nextUtcDayAt(now);
     this.#closeCurrent(NORMAL_CLOSE, 'daily identify cap');
     this.stopped = IDENTIFY_CAP;
     console.error(`[gateway] daily identify cap reached; waiting until ${new Date(resumeAt).toISOString()}`);
-    this.#log('identify-cap', { count: result.counter?.count ?? 0 });
-    this.#background(this.ctx.storage.setAlarm(resumeAt));
-    return false;
+    this.#log('identify-cap', { count });
+    return this.#scheduleConnect(resumeAt);
   }
 
   #apply(actions, reason) {
@@ -243,7 +275,7 @@ export class GatewayDO extends DurableObject {
     if (resume) {
       this.#connect();
     } else {
-      this.#background(this.ctx.storage.setAlarm(Date.now() + identifyDelayMs(this.session, this.random)));
+      this.#background(this.#scheduleConnect(Date.now() + identifyDelayMs(this.session, this.random)));
     }
   }
 
