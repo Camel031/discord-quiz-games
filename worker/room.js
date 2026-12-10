@@ -13,12 +13,13 @@ import {
   PLAYER_MESSAGE_WINDOW_MS,
   REACTION_BLOCK_MS,
   RECENT_MESSAGE_IDS,
+  RECONCILE_MS,
   RESYNC_MIN_MS,
 } from './limits.js';
 import { parseClientMessage, snapshotMessage } from './protocol.js';
 import { createWindowLimiter } from './ratelimit.js';
 import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady } from './reactions.js';
-import { closeRoom, hashSecret, newHostSecret } from './registry.js';
+import { closeRoom, findOpenRoom, hashSecret, newHostSecret } from './registry.js';
 import { loadRoom, saveRoom } from './roomstore.js';
 import {
   batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
@@ -163,11 +164,20 @@ export class RoomDO extends DurableObject {
     return Object.fromEntries(GAME_KEYS.map((key) => [key, games[key].foundCounted]));
   }
 
-  // The alarm wakes the room at the earliest of its lifetime end, its idle end, the next reaction
-  // and the next score write.
+  // A room stored before the checks existed counts as checked when it was created.
+  #checkedAt() {
+    return this.meta.checkedAt ?? this.meta.createdAt;
+  }
+
+  // The alarm wakes the room at the earliest of its lifetime end, its idle end, its next check,
+  // the next reaction and the next score write.
   async #scheduleAlarm(now) {
     if (!this.#isOpen()) return;
-    const times = [this.meta.createdAt + LIFETIME_MS, this.meta.lastActivityAt + IDLE_MS];
+    const times = [
+      this.meta.createdAt + LIFETIME_MS,
+      this.meta.lastActivityAt + IDLE_MS,
+      this.#checkedAt() + RECONCILE_MS,
+    ];
     if (this.reactions.items.length > 0) {
       // Look ahead on a copy: takeReady changes the queue it is given.
       const { ready, nextAt } = takeReady(structuredClone(this.reactions), now);
@@ -292,6 +302,30 @@ export class RoomDO extends DurableObject {
     await this.env.GATEWAY.getByName(`gateway:${shard}`)[method](...args);
   }
 
+  /**
+   * The periodic check of an open room. A room whose code D1 no longer lists as open in this
+   * channel ends itself; otherwise it registers its channel again, which changes nothing for a
+   * Gateway that has it and brings it back to one that dropped it. A failed D1 read or Gateway
+   * call is logged and waits for the next check.
+   */
+  async #check(now) {
+    const meta = this.meta;
+    let orphaned = false;
+    try {
+      const row = await findOpenRoom(this.env.DB, meta.code);
+      orphaned = row === null || row.guildId !== meta.guildId || row.channelId !== meta.channelId;
+      if (!orphaned) await this.#gatewayCall(meta.guildId, 'register', meta.guildId, meta.channelId);
+    } catch (err) {
+      console.error('[room] checking the room failed', err.message);
+    }
+    // The room ended (and maybe opened again) meanwhile, so the answer is about a room that is gone.
+    if (this.meta !== meta) return;
+    meta.checkedAt = now;
+    this.#save(['meta']);
+    // Outside the try: a failed end throws, so the runtime retries the alarm and finishes it.
+    if (orphaned) await this.end('orphaned');
+  }
+
   async open({ code, guildId, channelId, hostUserId, game, now }) {
     const current = game ?? GAME_KEYS[0];
     if (!gameByKey(current)) throw new Error(`unknown game: ${current}`);
@@ -309,7 +343,7 @@ export class RoomDO extends DurableObject {
       if (this.room !== null) throw new Error('room is already open');
     }
     this.meta = {
-      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now,
+      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now, checkedAt: now,
       endingAt: null, endedAt: null, endReason: null,
     };
     this.tally = {};
@@ -471,6 +505,11 @@ export class RoomDO extends DurableObject {
     } else {
       // Reactions first: a slow D1 write must not hold them back.
       await this.#flushReactions(now);
+      if (now >= this.#checkedAt() + RECONCILE_MS) {
+        await this.#check(now);
+        // An orphaned room ended itself, and that end wrote its last scores.
+        if (!this.#isOpen()) return;
+      }
       const flushAt = nextFlushAt(this.scores);
       if (flushAt !== null && flushAt <= now) await this.#flushScores(now);
       await this.#scheduleAlarm(now);

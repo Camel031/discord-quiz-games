@@ -3,8 +3,8 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'c
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
-import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BLOCK_MS, REACTION_BURST } from '../../worker/limits.js';
-import { openRoom, roomName } from '../../worker/registry.js';
+import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS } from '../../worker/limits.js';
+import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { takeBatch } from '../../worker/scorebuffer.js';
 import { applyScoreBatch, topScores } from '../../worker/scores.js';
@@ -293,7 +293,12 @@ describe('room durable object', () => {
       devRecorder.addReaction = original;
     }
     expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1']);
-    // Write the chats' scores first, so the reaction pause is what the alarm waits for.
+    // Write the chats' scores first and move the room's next check past the pause, so the
+    // reaction pause is what the alarm waits for.
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.checkedAt = instance.reactions.pausedUntil;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
     await flushNow(stub);
     const queued = await runInDurableObject(stub, async (instance, state) => ({
       items: instance.reactions.items.map((item) => item.messageId),
@@ -465,6 +470,32 @@ describe('room durable object', () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect((await stub.info()).open).toBe(false);
     expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('lifetime');
+  });
+
+  it('a room whose D1 row was closed ends itself', async () => {
+    const { stub, code, channelId } = await openTestRoom('orphaned');
+    await closeRoom(env.DB, code, Date.now());
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.checkedAt = Date.now() - RECONCILE_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await stub.info()).open).toBe(false);
+    expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('orphaned');
+    const posts = discordCalls('postMessage', channelId);
+    expect(posts.some((call) => call.args[1].startsWith('Room ended. Results:'))).toBe(true);
+  });
+
+  it('a room stored before checkedAt existed is checked from its creation time', async () => {
+    const { stub, code } = await openTestRoom('orphaned-legacy');
+    await closeRoom(env.DB, code, Date.now());
+    await runInDurableObject(stub, (instance, state) => {
+      delete instance.meta.checkedAt;
+      instance.meta.createdAt = Date.now() - RECONCILE_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('orphaned');
   });
 
   it('ending a room tells everyone, closes every connection and repeats the summary', async () => {
@@ -725,5 +756,65 @@ describe('room scores in D1', () => {
     await evictDurableObject(stub);
     await flushNow(stub);
     expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+});
+
+describe('room checks', () => {
+  /** An open room whose env has a token and a recording GATEWAY namespace, as in gateway.test.js. */
+  async function wiredRoom(channelId, registerError = null) {
+    const guildId = '1000000000000000030';
+    const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId: 'host-1', now: Date.now() });
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    const calls = [];
+    let failing = false;
+    await runInDurableObject(stub, (instance) => {
+      const GATEWAY = {
+        getByName: (gatewayName) => ({
+          register: async (g, c) => {
+            calls.push([gatewayName, 'register', g, c]);
+            if (failing) throw registerError;
+          },
+          unregister: async (g, c) => calls.push([gatewayName, 'unregister', g, c]),
+        }),
+      };
+      instance.env = Object.create(instance.env, { DISCORD_TOKEN: { value: 'test-token' }, GATEWAY: { value: GATEWAY } });
+    });
+    await stub.open({ code, guildId, channelId, hostUserId: 'host-1', game: 'universities', now: Date.now() });
+    calls.length = 0;
+    failing = registerError !== null;
+    return { stub, calls, guildId, channelId };
+  }
+
+  // Make the room's check due and run its alarm; returns the stored check time and the next alarm.
+  async function checkNow(stub) {
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.checkedAt = Date.now() - RECONCILE_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    const before = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const after = await runInDurableObject(stub, async (instance, state) => ({
+      checkedAt: state.storage.kv.get('meta').checkedAt,
+      alarm: await state.storage.getAlarm(),
+    }));
+    return { before, ...after };
+  }
+
+  it('an open room registers its channel again', async () => {
+    const { stub, calls, guildId, channelId } = await wiredRoom('2000000000000000030');
+    const { before, checkedAt, alarm } = await checkNow(stub);
+    expect(calls).toEqual([['gateway:0', 'register', guildId, channelId]]);
+    expect((await stub.info()).open).toBe(true);
+    expect(checkedAt).toBeGreaterThanOrEqual(before);
+    expect(alarm).toBe(checkedAt + RECONCILE_MS);
+  });
+
+  it('a check that cannot reach the gateway keeps the room open and waits for the next one', async () => {
+    const { stub, calls } = await wiredRoom('2000000000000000031', new Error('gateway down'));
+    const { before, checkedAt, alarm } = await checkNow(stub);
+    expect(calls.map(([, method]) => method)).toEqual(['register']);
+    expect((await stub.info()).open).toBe(true);
+    expect(checkedAt).toBeGreaterThanOrEqual(before);
+    expect(alarm).toBe(checkedAt + RECONCILE_MS);
   });
 });

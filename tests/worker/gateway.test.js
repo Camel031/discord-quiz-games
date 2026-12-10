@@ -1,8 +1,8 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { GATEWAY_URL, INTENTS } from '../../worker/gatewaycore.js';
-import { GATEWAY_CHECK_MS } from '../../worker/limits.js';
+import { GATEWAY_URL, INTENTS, nextUtcDayAt, utcDay } from '../../worker/gatewaycore.js';
+import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { applySchema } from './helpers.js';
 
@@ -223,6 +223,143 @@ describe('gateway durable object', () => {
     await runDurableObjectAlarm(stub);
     expect(sockets).toHaveLength(2);
     expect(sockets[1].url).toBe(GATEWAY_URL);
+  });
+
+  it('repeated invalid sessions wait longer each time', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-op9-backoff');
+    const sockets = await useFakeSockets(stub);
+    // Jitter 0.5 keeps each Hello alarm 15 s out. Jitter 0 would make the first heartbeat, and so
+    // the alarm, due at once; it is set only for the delay under test.
+    const jitter = (value) =>
+      runInDurableObject(stub, (instance) => {
+        instance.random = () => value;
+      });
+    await jitter(0.5);
+    await stub.register('1000000000000000009', '2000000000000000012');
+    await hello(stub, sockets[0]);
+    await receive(stub, sockets[0], { op: 9, d: false });
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(2);
+    await hello(stub, sockets[1]);
+    await jitter(0);
+    const before = Date.now();
+    await receive(stub, sockets[1], { op: 9, d: false });
+    const alarmAt = await runInDurableObject(stub, (instance, state) => state.storage.getAlarm());
+    expect(Math.abs(alarmAt - before - 16_000)).toBeLessThan(1000);
+    expect(sockets).toHaveLength(2);
+  });
+});
+
+describe('gateway checks and limits', () => {
+  const alarmOf = (stub) => runInDurableObject(stub, (instance, state) => state.storage.getAlarm());
+  const checkIsDue = (stub) =>
+    runInDurableObject(stub, (instance) => {
+      instance.reconciledAt = 0;
+    });
+
+  it('channels without an open room are dropped by the periodic check', async () => {
+    const guildId = '1000000000000000020';
+    const openChannel = '2000000000000000020';
+    const { code } = await openRoom(env.DB, { guildId, channelId: openChannel, hostUserId: 'host-1', now: Date.now() });
+    await env.ROOM.getByName(roomName(guildId, openChannel))
+      .open({ code, guildId, channelId: openChannel, hostUserId: 'host-1', game: 'universities', now: Date.now() });
+
+    const stub = env.GATEWAY.getByName('gateway:test-reconcile');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.random = () => 0.5;
+    });
+    await stub.register(guildId, openChannel);
+    await stub.register(guildId, '2000000000000000021');
+    await hello(stub, sockets[0]);
+    await ready(stub, sockets[0]);
+    expect((await stub.status()).channels).toBe(2);
+    await checkIsDue(stub);
+    await runDurableObjectAlarm(stub);
+    expect(await stub.status()).toMatchObject({ connected: true, channels: 1 });
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.kv.get('channels')))
+      .toEqual([roomName(guildId, openChannel)]);
+    expect(sockets[0].closeCalls).toEqual([]);
+  });
+
+  it('a room check that fails keeps the channel', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-reconcile-error');
+    await useFakeSockets(stub);
+    await stub.register('1000000000000000021', '2000000000000000022');
+    await runInDurableObject(stub, (instance) => {
+      const ROOM = {
+        getByName: () => ({
+          info: async () => {
+            throw new Error('room is unreachable');
+          },
+        }),
+      };
+      instance.env = Object.create(instance.env, { ROOM: { value: ROOM } });
+      instance.reconciledAt = 0;
+    });
+    await runDurableObjectAlarm(stub);
+    expect((await stub.status()).channels).toBe(1);
+    // The check still counts as done, so a failing room is not asked again on every alarm.
+    expect(await runInDurableObject(stub, (instance) => instance.reconciledAt)).toBeGreaterThan(0);
+  });
+
+  it('the last dropped channel disconnects', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-reconcile-last');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000022', '2000000000000000023');
+    await hello(stub, sockets[0]);
+    await ready(stub, sockets[0]);
+    await checkIsDue(stub);
+    await runDurableObjectAlarm(stub);
+    expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([1000]);
+    expect(await alarmOf(stub)).toBeNull();
+    expect(await stub.status()).toMatchObject({ connected: false, channels: 0 });
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.kv.get('session'))).toBeUndefined();
+  });
+
+  it('the daily identify cap stops identifying until the next UTC day', async () => {
+    const guildId = '1000000000000000023';
+    const channelId = '2000000000000000024';
+    const cap = Math.floor(IDENTIFY_DAILY_BUDGET / Number(env.GATEWAY_SHARDS));
+    const stub = env.GATEWAY.getByName('gateway:test-identify-cap');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance, state) => {
+      state.storage.kv.put('identify', { day: utcDay(Date.now()), count: cap });
+    });
+    await stub.register(guildId, channelId);
+    await hello(stub, sockets[0]);
+    expect(sockets[0].sent.map((p) => p.op)).not.toContain(2);
+    expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([1000]);
+    expect(await alarmOf(stub)).toBe(nextUtcDayAt(Date.now()));
+    expect(await stub.status()).toMatchObject({ connected: false, identifiesToday: cap });
+
+    // Stopped: another room does not bring the socket back before the day is over.
+    await stub.register(guildId, '2000000000000000025');
+    expect(sockets).toHaveLength(1);
+
+    // On the next UTC day the alarm connects again and identifies.
+    await runInDurableObject(stub, (instance, state) => {
+      state.storage.kv.put('identify', { day: '2000-01-01', count: cap });
+    });
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(2);
+    await hello(stub, sockets[1]);
+    expect(sockets[1].sent[0].op).toBe(2);
+    expect(await stub.status()).toMatchObject({ connected: true, identifiesToday: 1 });
+  });
+
+  it('a resume is not counted against the identify cap', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-identify-count');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000024', '2000000000000000026');
+    await hello(stub, sockets[0]);
+    await ready(stub, sockets[0]);
+    expect((await stub.status()).identifiesToday).toBe(1);
+    await receive(stub, sockets[0], { op: 7 });
+    expect(sockets).toHaveLength(2);
+    await hello(stub, sockets[1]);
+    expect(sockets[1].sent[0].op).toBe(6);
+    expect((await stub.status()).identifiesToday).toBe(1);
   });
 });
 

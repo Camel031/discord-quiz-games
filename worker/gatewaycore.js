@@ -1,3 +1,4 @@
+import { IDENTIFY_BACKOFF_MS } from './limits.js';
 import { roomName } from './registry.js';
 
 // Discord Gateway protocol as pure functions. No Workers-only imports; every function
@@ -20,6 +21,7 @@ export function newSession(saved = null) {
     nextBeatAt: null,
     awaitingAck: false,
     failures: 0,
+    invalidStreak: 0, // non-resumable invalid sessions since the last READY
   };
 }
 
@@ -60,7 +62,9 @@ export function handlePayload(session, payload, { now, token, shard, shardCount,
       let next = payload.s == null ? { ...session } : { ...session, seq: payload.s };
       const actions = [];
       if (payload.t === 'READY') {
-        next = { ...next, sessionId: payload.d.session_id, resumeUrl: payload.d.resume_gateway_url, failures: 0 };
+        next = {
+          ...next, sessionId: payload.d.session_id, resumeUrl: payload.d.resume_gateway_url, failures: 0, invalidStreak: 0,
+        };
         actions.push({ type: 'save' });
       } else if (payload.t === 'RESUMED') {
         next = { ...next, failures: 0 };
@@ -73,10 +77,41 @@ export function handlePayload(session, payload, { now, token, shard, shardCount,
       return { session, actions: [{ type: 'reconnect', resume: true }] };
     case 9:
       if (payload.d === true) return { session, actions: [{ type: 'reconnect', resume: true }] };
-      return { session: cleared(session), actions: [{ type: 'reconnect', resume: false }] };
+      return {
+        session: { ...cleared(session), invalidStreak: session.invalidStreak + 1 },
+        actions: [{ type: 'reconnect', resume: false }],
+      };
     default:
       return { session, actions: [] };
   }
+}
+
+/** Wait before a fresh Identify: 1 to 5 seconds (Discord's advice) plus a backoff for repeated invalid sessions. */
+export function identifyDelayMs(session, random) {
+  const step = Math.min(Math.max(session.invalidStreak - 1, 0), IDENTIFY_BACKOFF_MS.length - 1);
+  return 1000 + random() * 4000 + IDENTIFY_BACKOFF_MS[step];
+}
+
+/** The UTC calendar day of a time, as 'YYYY-MM-DD'. */
+export function utcDay(now) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+/** The next UTC midnight after a time, in milliseconds. */
+export function nextUtcDayAt(now) {
+  const date = new Date(now);
+  return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1);
+}
+
+/**
+ * Count one Identify against a daily cap. counter is { day, count } or null and starts over on
+ * a new UTC day. Returns { counter, allowed }; when the cap is reached the counter is unchanged.
+ */
+export function countIdentify(counter, now, cap) {
+  const day = utcDay(now);
+  const count = counter?.day === day ? counter.count : 0;
+  if (count >= cap) return { counter, allowed: false };
+  return { counter: { day, count: count + 1 }, allowed: true };
 }
 
 export function heartbeatAction(session, now) {

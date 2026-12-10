@@ -8,12 +8,16 @@ import {
   RECONNECT_DELAYS_MS,
   ZOMBIE_CLOSE_CODE,
   connectUrl,
+  countIdentify,
   handleClose,
   handlePayload,
   heartbeatAction,
+  identifyDelayMs,
   newSession,
+  nextUtcDayAt,
   shardOf,
   toChatMessage,
+  utcDay,
 } from '../../worker/gatewaycore.js';
 import { roomName } from '../../worker/registry.js';
 
@@ -38,10 +42,12 @@ test('constants', () => {
 test('newSession defaults and saved fields', () => {
   assert.deepEqual(newSession(), {
     sessionId: null, resumeUrl: null, seq: null, heartbeatMs: null, nextBeatAt: null, awaitingAck: false, failures: 0,
+    invalidStreak: 0,
   });
   const s = newSession({ sessionId: 'abc', resumeUrl: 'wss://r.discord.gg', seq: 7, failures: 9, heartbeatMs: 5 });
   assert.deepEqual(s, {
     sessionId: 'abc', resumeUrl: 'wss://r.discord.gg', seq: 7, heartbeatMs: null, nextBeatAt: null, awaitingAck: false, failures: 0,
+    invalidStreak: 0,
   });
 });
 
@@ -175,6 +181,54 @@ test('op 9 not resumable clears the session fields', () => {
   assert.equal(session.resumeUrl, null);
   assert.equal(session.seq, null);
   assert.equal(input.sessionId, 'S');
+});
+
+test('invalid sessions in a row raise the streak and READY clears it', () => {
+  let s = live();
+  for (let i = 1; i <= 3; i++) {
+    s = deepFreeze(handlePayload(s, { op: 9, d: false }, ctx).session);
+    assert.equal(s.invalidStreak, i);
+  }
+  // A resumable invalid session is not counted.
+  s = deepFreeze(handlePayload(s, { op: 9, d: true }, ctx).session);
+  assert.equal(s.invalidStreak, 3);
+  const ready = handlePayload(s, { op: 0, s: 1, t: 'READY', d: { session_id: 'S', resume_gateway_url: 'wss://r' } }, ctx);
+  assert.equal(ready.session.invalidStreak, 0);
+});
+
+test('identifyDelayMs waits 1 to 5 seconds plus a backoff that grows with the streak', () => {
+  const zero = () => 0;
+  assert.equal(identifyDelayMs(live(), zero), 1000);
+  assert.equal(identifyDelayMs(live({ invalidStreak: 1 }), zero), 1000);
+  assert.equal(identifyDelayMs(live({ invalidStreak: 2 }), zero), 16000);
+  assert.equal(identifyDelayMs(live({ invalidStreak: 9 }), zero), 901000);
+  assert.equal(identifyDelayMs(live({ invalidStreak: 1 }), () => 0.5), 3000);
+});
+
+test('utcDay and nextUtcDayAt follow the UTC calendar', () => {
+  const now = Date.UTC(2026, 11, 10, 23, 59);
+  assert.equal(utcDay(now), '2026-12-10');
+  assert.equal(nextUtcDayAt(now), Date.UTC(2026, 11, 11));
+  assert.equal(utcDay(Date.UTC(2026, 11, 11)), '2026-12-11');
+  assert.equal(nextUtcDayAt(Date.UTC(2026, 11, 11)), Date.UTC(2026, 11, 12));
+  assert.equal(nextUtcDayAt(Date.UTC(2026, 11, 31, 12)), Date.UTC(2027, 0, 1));
+});
+
+test('countIdentify counts up to the cap within a day and starts over the next day', () => {
+  const day = Date.UTC(2026, 11, 10, 8);
+  let counter = null;
+  for (let i = 1; i <= 3; i++) {
+    const r = countIdentify(counter, day, 3);
+    assert.equal(r.allowed, true);
+    assert.deepEqual(r.counter, { day: '2026-12-10', count: i });
+    counter = deepFreeze(r.counter);
+  }
+  const capped = countIdentify(counter, day + 1000, 3);
+  assert.equal(capped.allowed, false);
+  assert.equal(capped.counter, counter);
+  const nextDay = countIdentify(counter, Date.UTC(2026, 11, 11, 0, 0, 1), 3);
+  assert.equal(nextDay.allowed, true);
+  assert.deepEqual(nextDay.counter, { day: '2026-12-11', count: 1 });
 });
 
 test('heartbeatAction does nothing before nextBeatAt', () => {

@@ -2,24 +2,31 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   ZOMBIE_CLOSE_CODE,
   connectUrl,
+  countIdentify,
   handleClose,
   handlePayload,
   heartbeatAction,
+  identifyDelayMs,
   newSession,
+  nextUtcDayAt,
   shardOf,
   toChatMessage,
+  utcDay,
 } from './gatewaycore.js';
-import { GATEWAY_CHECK_MS } from './limits.js';
+import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET, RECONCILE_MS } from './limits.js';
 import { roomName } from './registry.js';
 
 const NORMAL_CLOSE = 1000;
 const ABNORMAL_CLOSE = 1006;
+// The stopped value while this shard's Identify calls for the UTC day are used up.
+const IDENTIFY_CAP = 'identify-cap';
 
 /**
  * Holds the Discord Gateway connection for one shard and forwards chat messages to the rooms
  * registered here. Storage (ctx.storage.kv): channels (roomName array), session
- * ({ sessionId, resumeUrl, seq }) and shard. The constructor never opens a socket; register
- * and alarm do. All timing uses the DO alarm.
+ * ({ sessionId, resumeUrl, seq }), shard, identify ({ day, count }: Identify calls on that UTC
+ * day) and reconciledAt (the last check of the channels against their rooms). The constructor
+ * never opens a socket; register and alarm do. All timing uses the DO alarm.
  */
 export class GatewayDO extends DurableObject {
   constructor(ctx, env) {
@@ -28,8 +35,12 @@ export class GatewayDO extends DurableObject {
     this.channels = new Set(kv.get('channels') ?? []);
     this.shard = kv.get('shard') ?? null;
     this.session = newSession(kv.get('session') ?? null);
+    // Channels stored before the checks existed are checked at the first alarm.
+    this.reconciledAt = kv.get('reconciledAt') ?? 0;
     this.ws = null; // the current outbound socket
-    this.stopped = null; // close code that ended reconnecting, until this object is evicted
+    // A close code that ended reconnecting, until this object is evicted, or IDENTIFY_CAP until
+    // the next UTC day's alarm.
+    this.stopped = null;
     this.counts = { received: 0, forwarded: 0, dropped: 0 };
     this.openedAt = 0; // when the current socket was opened
     this.random = Math.random; // tests make the reconnect jitter exact
@@ -58,11 +69,18 @@ export class GatewayDO extends DurableObject {
     else this.ctx.storage.kv.put('session', { sessionId, resumeUrl, seq });
   }
 
+  #saveReconciledAt(now) {
+    this.reconciledAt = now;
+    this.ctx.storage.kv.put('reconciledAt', now);
+  }
+
   async register(guildId, channelId) {
     if (this.shard === null) {
       this.shard = shardOf(guildId, Number(this.env.GATEWAY_SHARDS));
       this.ctx.storage.kv.put('shard', this.shard);
     }
+    // The first channel starts the check clock, so a room that is still opening is not checked yet.
+    if (this.channels.size === 0) this.#saveReconciledAt(Date.now());
     this.channels.add(roomName(guildId, channelId));
     this.#saveChannels();
     if (!this.#hasToken() || this.stopped !== null) return;
@@ -74,7 +92,11 @@ export class GatewayDO extends DurableObject {
     this.channels.delete(roomName(guildId, channelId));
     this.#saveChannels();
     if (this.channels.size > 0) return;
-    // Closing with 1000 ends the Discord session, so the saved one is useless.
+    await this.#disconnect();
+  }
+
+  // With no channel left: closing with 1000 ends the Discord session, so the saved one is useless.
+  async #disconnect() {
     this.#closeCurrent(NORMAL_CLOSE, 'no rooms');
     this.session = newSession(null);
     this.stopped = null;
@@ -83,7 +105,9 @@ export class GatewayDO extends DurableObject {
   }
 
   status() {
-    return { connected: this.ws !== null, channels: this.channels.size, ...this.counts };
+    const identify = this.ctx.storage.kv.get('identify');
+    const identifiesToday = identify?.day === utcDay(Date.now()) ? identify.count : 0;
+    return { connected: this.ws !== null, channels: this.channels.size, identifiesToday, ...this.counts };
   }
 
   // Open a socket; the handshake continues when Hello arrives.
@@ -150,6 +174,8 @@ export class GatewayDO extends DurableObject {
       console.error('[gateway] ignoring a bad frame', err);
       return;
     }
+    // A Hello without a session means an Identify, which has to fit in the daily cap first.
+    if (payload?.op === 10 && this.session.sessionId === null && !this.#countIdentify(Date.now())) return;
     let result;
     try {
       result = handlePayload(this.session, payload, {
@@ -170,6 +196,32 @@ export class GatewayDO extends DurableObject {
     this.#apply(result.actions, payload.op === 7 ? 'op7' : 'op9');
   }
 
+  /**
+   * Count an Identify against this shard's share of the daily budget. The count is stored before
+   * the Identify is sent, so an eviction cannot let extra ones through. When the share is used up
+   * the socket closes and the shard stays stopped until the next UTC day's alarm.
+   */
+  #countIdentify(now) {
+    const cap = Math.floor(IDENTIFY_DAILY_BUDGET / Number(this.env.GATEWAY_SHARDS));
+    let result;
+    try {
+      result = countIdentify(this.ctx.storage.kv.get('identify') ?? null, now, cap);
+      if (result.allowed) this.ctx.storage.kv.put('identify', result.counter);
+    } catch (err) {
+      // Not counted, so not sent: the alarm's Hello timeout replaces this socket and tries again.
+      console.error('[gateway] counting an Identify failed', err);
+      return false;
+    }
+    if (result.allowed) return true;
+    const resumeAt = nextUtcDayAt(now);
+    this.#closeCurrent(NORMAL_CLOSE, 'daily identify cap');
+    this.stopped = IDENTIFY_CAP;
+    console.error(`[gateway] daily identify cap reached; waiting until ${new Date(resumeAt).toISOString()}`);
+    this.#log('identify-cap', { count: result.counter?.count ?? 0 });
+    this.#background(this.ctx.storage.setAlarm(resumeAt));
+    return false;
+  }
+
   #apply(actions, reason) {
     for (const action of actions) {
       if (action.type === 'send') this.#send(action.payload);
@@ -182,7 +234,8 @@ export class GatewayDO extends DurableObject {
     }
   }
 
-  // Resuming reconnects at once; a fresh Identify waits 1 to 5 seconds (Discord's advice) for the alarm.
+  // Resuming reconnects at once; a fresh Identify waits for the alarm (identifyDelayMs: 1 to 5
+  // seconds, longer after repeated invalid sessions).
   #reconnect(reason, resume) {
     this.#log('reconnect', { reason, resume });
     this.#closeCurrent(ZOMBIE_CLOSE_CODE, 'reconnecting');
@@ -190,7 +243,7 @@ export class GatewayDO extends DurableObject {
     if (resume) {
       this.#connect();
     } else {
-      this.#background(this.ctx.storage.setAlarm(Date.now() + 1000 + this.random() * 4000));
+      this.#background(this.ctx.storage.setAlarm(Date.now() + identifyDelayMs(this.session, this.random)));
     }
   }
 
@@ -221,11 +274,44 @@ export class GatewayDO extends DurableObject {
     await this.ctx.storage.setAlarm(beat == null ? now + GATEWAY_CHECK_MS : Math.min(beat, now + GATEWAY_CHECK_MS));
   }
 
+  /**
+   * Drop the channels whose room is neither open nor ending, so a room that ended without
+   * unregistering (or never finished opening) is not forwarded to forever. A room that cannot be
+   * asked keeps its channel until the next check. The last channel dropped disconnects, as the
+   * last unregister does.
+   */
+  async #reconcile(now) {
+    const names = [...this.channels];
+    const results = await Promise.allSettled(names.map((name) => this.env.ROOM.getByName(name).info()));
+    let dropped = 0;
+    for (const [i, result] of results.entries()) {
+      if (result.status === 'rejected') {
+        console.error('[gateway] checking a room failed', result.reason);
+      } else if (!result.value.open && !result.value.ending) {
+        // Delete one by one: a channel registered during the check stays.
+        this.channels.delete(names[i]);
+        dropped += 1;
+      }
+    }
+    this.#saveChannels();
+    this.#saveReconciledAt(now);
+    if (dropped > 0) this.#log('reconcile', { dropped, kept: names.length - dropped });
+    if (this.channels.size === 0) await this.#disconnect();
+  }
+
   async alarm() {
     if (this.channels.size === 0) {
       this.#closeCurrent(NORMAL_CLOSE, 'no rooms');
       return;
     }
+    // Before the stopped check, so a stopped shard still lets go of channels whose rooms are gone.
+    if (Date.now() >= this.reconciledAt + RECONCILE_MS) {
+      await this.#reconcile(Date.now());
+      if (this.channels.size === 0) return;
+    }
+    // The identify cap's alarm comes at the next UTC day. Connecting checks the cap again, so an
+    // earlier alarm that clears this costs a socket, never an Identify.
+    if (this.stopped === IDENTIFY_CAP) this.stopped = null;
     if (!this.#hasToken() || this.stopped !== null) return;
     const now = Date.now();
     if (this.ws === null) {
