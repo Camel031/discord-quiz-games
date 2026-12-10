@@ -1,65 +1,20 @@
 import { env } from 'cloudflare:workers';
-import { createExecutionContext, runInDurableObject, waitOnExecutionContext } from 'cloudflare:test';
+import { runInDurableObject } from 'cloudflare:test';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
-import worker from '../../worker/index.js';
 import { ORPHAN_GRACE_MS } from '../../worker/limits.js';
 import { roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { applySchema } from './helpers.js';
+import { command, interact, setupInteractions } from './interact.js';
 
-const ORIGIN = 'https://quiz.example';
-const MANAGE = '16';
-const BOT_OK = String(1024 + 2048 + 64 + 65536);
 const BOT_NO_REACTIONS = String(1024 + 2048 + 65536);
-
-const toHex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
-let keys;
-let publicKey;
 
 beforeAll(async () => {
   await applySchema(env.DB);
-  keys = await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify']);
-  publicKey = toHex(await crypto.subtle.exportKey('raw', keys.publicKey));
+  await setupInteractions();
 });
 beforeEach(() => devRecorder.clear());
-
-async function sign(body, timestamp = '1700000000') {
-  const data = new TextEncoder().encode(timestamp + body);
-  return toHex(await crypto.subtle.sign('Ed25519', keys.privateKey, data));
-}
-
-/** Send a signed interaction through worker.fetch and wait for the deferred work. */
-async function interact(payload, { signature, method = 'POST', raw } = {}) {
-  const body = raw ?? JSON.stringify(payload);
-  const headers = {
-    'X-Signature-Ed25519': signature ?? (await sign(body)),
-    'X-Signature-Timestamp': '1700000000',
-  };
-  const ctx = createExecutionContext();
-  const init = method === 'POST' ? { method, headers, body } : { method, headers };
-  const res = await worker.fetch(
-    new Request(`${ORIGIN}/interactions`, init),
-    { ...env, DISCORD_PUBLIC_KEY: publicKey, DISCORD_APP_ID: 'app' },
-    ctx,
-  );
-  await waitOnExecutionContext(ctx);
-  return res;
-}
-
-let counter = 0;
-function command(name, { options, permissions = MANAGE, appPermissions = BOT_OK, userId = 'user-1', guildId, channelId } = {}) {
-  counter += 1;
-  return {
-    type: 2,
-    token: `token-${counter}`,
-    guild_id: guildId,
-    channel_id: channelId,
-    member: { permissions, user: { id: userId } },
-    app_permissions: appPermissions,
-    data: { name, options },
-  };
-}
 
 const calls = (method) => devRecorder.calls.filter((c) => c.method === method);
 const edits = () => calls('editOriginal').map((c) => c.args[1].content);
@@ -338,5 +293,7 @@ describe('interactions endpoint', () => {
     expect(json.type).toBe(4);
     expect(json.data.flags).toBe(64);
     for (const key of ['universities', 'livehouses', 'festivals']) expect(json.data.content).toContain(key);
+    expect(json.data.content).toContain('/rank [game|all]');
+    expect(json.data.content).toContain('/reset <game|all>');
   });
 });

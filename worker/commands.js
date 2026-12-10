@@ -2,6 +2,7 @@ import { GAMES } from './games.js';
 
 export const PERMISSIONS = {
   ADMINISTRATOR: 8n,
+  MANAGE_GUILD: 32n,
   MANAGE_CHANNELS: 16n,
   ADD_REACTIONS: 64n,
   VIEW_CHANNEL: 1024n,
@@ -25,7 +26,15 @@ const gameOption = (required) => ({
   required,
   choices: choices(),
 });
+const scoreOption = (required) => ({
+  type: STRING_OPTION,
+  name: 'game',
+  description: 'Which game, or all',
+  required,
+  choices: [...choices(), { name: 'All games', value: 'all' }],
+});
 const HOST_ONLY = '16';
+const MANAGE_SERVER_ONLY = '32';
 
 export const COMMANDS = [
   { name: 'start', description: 'Open a quiz room in this channel', default_member_permissions: HOST_ONLY, options: [gameOption(false)] },
@@ -33,5 +42,7 @@ export const COMMANDS = [
   { name: 'game', description: 'Switch the game in this channel', default_member_permissions: HOST_ONLY, options: [gameOption(true)] },
   { name: 'host', description: 'Get a new host link for this channel', default_member_permissions: HOST_ONLY },
   { name: 'rooms', description: 'List the quiz rooms running in this server' },
+  { name: 'rank', description: "Show this server's leaderboard", options: [scoreOption(false)] },
+  { name: 'reset', description: "Reset this server's scores", default_member_permissions: MANAGE_SERVER_ONLY, options: [scoreOption(true)] },
   { name: 'help', description: 'Show the quiz commands' },
 ];

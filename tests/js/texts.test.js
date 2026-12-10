@@ -1,9 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  safeName, rankingText, GAME_LABELS, leaderboardText, FINAL_STANDINGS, roomSummaryMessages,
+  safeName, rankingText, GAME_LABELS, leaderboardText, leaderboardFromRows, allGamesLeaderboardText,
+  FINAL_STANDINGS, roomSummaryMessages,
 } from '../../worker/texts.js';
-import { recordGuess } from '../../worker/tally.js';
+import { recordGuess, topPlayers, topRepeats } from '../../worker/tally.js';
 
 const DISCORD_MAX = 2000;
 
@@ -82,6 +83,29 @@ test('leaderboardText skips the repeats section when nobody repeated', () => {
     'Taiwan music festivals leaderboard\n```\n 1. A  1 pts  (1 correct / 1 tries)\n```',
   );
   assert.equal(leaderboardText('livehouses', {}, [0, 5]), 'Taiwan live houses leaderboard (unlocked 0/5)\nNo correct answers yet.');
+});
+
+test('leaderboardFromRows matches leaderboardText', () => {
+  const tally = sampleTally();
+  const top = topPlayers(tally, 'universities', 10);
+  const repeats = topRepeats(tally, 'universities', 10);
+  assert.ok(repeats.length > 0);
+  assert.equal(
+    leaderboardFromRows('universities', top, repeats, [7, 20]),
+    leaderboardText('universities', tally, [7, 20]),
+  );
+  assert.equal(
+    leaderboardFromRows('universities', top, repeats),
+    leaderboardText('universities', tally, null),
+  );
+});
+
+test('allGamesLeaderboardText titles the all-games board', () => {
+  assert.equal(allGamesLeaderboardText([]), 'All games leaderboard\nNo correct answers yet.');
+  assert.equal(
+    allGamesLeaderboardText([{ name: 'A', points: 3, correct: 3, attempts: 4 }]),
+    'All games leaderboard\n```\n 1. A  3 pts  (3 correct / 4 tries)\n```',
+  );
 });
 
 test('roomSummaryMessages lists each game with its top players in one message', () => {

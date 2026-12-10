@@ -40,10 +40,12 @@ function boardHeader(game, progress) {
   return progress ? `${header} (unlocked ${progress[0]}/${progress[1]})` : header;
 }
 
-/** bot.py's leaderboard_text; progress is [found, total] for the open game, or null. */
-export function leaderboardText(game, tally, progress, n = 10) {
-  let text = rankingText(boardHeader(game, progress), topPlayers(tally, game, n));
-  const repeats = topRepeats(tally, game, n);
+/**
+ * bot.py's leaderboard_text from ready-made rows: top ranks the players, repeats lists those who
+ * most often guessed something already unlocked. progress is [found, total] for the open game, or null.
+ */
+export function leaderboardFromRows(game, top, repeats, progress = null) {
+  let text = rankingText(boardHeader(game, progress), top);
   if (repeats.length > 0) {
     const lines = repeats.map(
       (row, i) => `${String(i + 1).padStart(2)}. ${safeName(row.name)}  ${row.repeats} ${row.repeats === 1 ? 'time' : 'times'}`,
@@ -51,6 +53,16 @@ export function leaderboardText(game, tally, progress, n = 10) {
     text += `\n${REACTIONS.already} Already unlocked by someone else\n\`\`\`\n${lines.join('\n')}\n\`\`\``;
   }
   return text;
+}
+
+/** bot.py's leaderboard_text for a room's in-memory tally. */
+export function leaderboardText(game, tally, progress, n = 10) {
+  return leaderboardFromRows(game, topPlayers(tally, game, n), topRepeats(tally, game, n), progress);
+}
+
+/** bot.py's leaderboard_all_text: totals over every game. */
+export function allGamesLeaderboardText(rows) {
+  return rankingText('All games leaderboard', rows);
 }
 
 /**

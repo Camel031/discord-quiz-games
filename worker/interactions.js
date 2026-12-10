@@ -3,6 +3,7 @@ import { getDiscord } from './discord.js';
 import { GAMES, gameByKey } from './games.js';
 import { ORPHAN_GRACE_MS } from './limits.js';
 import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
+import { NEED_MANAGE_SERVER, canReset, rankCommand, resetCommand } from './scorecommands.js';
 import { verifyDiscordRequest } from './verify.js';
 
 const PONG = 1;
@@ -19,6 +20,8 @@ const FAILED = 'Something went wrong. Please try again.';
 const reply = (content) =>
   Response.json({ type: MESSAGE, data: { content, flags: EPHEMERAL, allowed_mentions: NO_MENTIONS } });
 const deferred = () => Response.json({ type: DEFERRED, data: { flags: EPHEMERAL, allowed_mentions: NO_MENTIONS } });
+// The score commands answer the whole channel, so their deferred reply is not ephemeral.
+const deferredPublic = () => Response.json({ type: DEFERRED, data: { allowed_mentions: NO_MENTIONS } });
 
 function parseBits(value) {
   try {
@@ -38,6 +41,8 @@ function helpText() {
     '/game <game>: switch the game',
     '/host: get a new host link (the old one stops working)',
     '/rooms: list the rooms running in this server',
+    '/rank [game|all]: show the leaderboard of this server',
+    '/reset <game|all>: reset the scores of this server (Manage Server)',
     '/help: show this message',
     'Games:',
     ...GAMES.map((game) => `${game.key}: ${game.title}`),
@@ -166,16 +171,22 @@ export async function handleInteraction(request, env, ctx) {
   if (!interaction.guild_id) return reply(NEED_SERVER);
 
   const hostUserId = interaction.member?.user?.id ?? null;
-  const privileged = (() => {
-    const bits = parseBits(interaction.member?.permissions);
-    return has(bits, PERMISSIONS.MANAGE_CHANNELS) || has(bits, PERMISSIONS.ADMINISTRATOR);
-  })();
+  const memberBits = parseBits(interaction.member?.permissions);
+  const privileged = has(memberBits, PERMISSIONS.MANAGE_CHANNELS) || has(memberBits, PERMISSIONS.ADMINISTRATOR);
   const origin = new URL(request.url).origin;
   const discord = getDiscord(env);
-  const context = { env, discord, interaction, origin, name, hostUserId, privileged };
+  const context = { env, discord, interaction, origin, name, hostUserId, privileged, memberBits };
 
   let job;
-  if (name === 'start') {
+  let respond = deferred;
+  if (name === 'rank') {
+    job = rankCommand(context);
+    respond = deferredPublic;
+  } else if (name === 'reset') {
+    if (!canReset(memberBits)) return reply(NEED_MANAGE_SERVER);
+    job = resetCommand(context);
+    respond = deferredPublic;
+  } else if (name === 'start') {
     if (!privileged) return reply(NEED_MANAGE);
     const appBits = parseBits(interaction.app_permissions);
     const missing = has(appBits, PERMISSIONS.ADMINISTRATOR)
@@ -200,5 +211,5 @@ export async function handleInteraction(request, env, ctx) {
       }
     }),
   );
-  return deferred();
+  return respond();
 }
