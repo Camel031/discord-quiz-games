@@ -68,7 +68,7 @@ describe('interactions endpoint', () => {
     const json = await res.json();
     expect(json.type).toBe(4);
     expect(json.data.flags).toBe(64);
-    expect(json.data.content).toBe('You need the Manage Channels permission to host here.');
+    expect(json.data.content).toBe('You need the Manage Channels permission or the host role to host here.');
     expect(json.data.allowed_mentions).toEqual({ parse: [] });
   });
 
@@ -155,7 +155,7 @@ describe('interactions endpoint', () => {
     await interact(command('start', { guildId, channelId, userId: 'owner' }));
     devRecorder.clear();
     await interact(command('end', { guildId, channelId, permissions: '0', userId: 'stranger' }));
-    expect(edits()).toEqual(['You need the Manage Channels permission to host here.']);
+    expect(edits()).toEqual(['You need the Manage Channels permission or the host role to host here.']);
     devRecorder.clear();
     await interact(command('game', { guildId, channelId, permissions: '0', userId: 'owner', options: [{ name: 'game', type: 3, value: 'livehouses' }] }));
     expect(edits()[0]).toMatch(/^Switched to /);

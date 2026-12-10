@@ -45,7 +45,7 @@ let counter = 0;
 /** A slash command interaction; permissions are the member's bits as a string. */
 export function command(
   name,
-  { options, permissions = MANAGE_CHANNELS, appPermissions = BOT_OK, userId = 'user-1', guildId, channelId } = {},
+  { options, permissions = MANAGE_CHANNELS, appPermissions = BOT_OK, userId = 'user-1', guildId, channelId, roles } = {},
 ) {
   counter += 1;
   return {
@@ -53,7 +53,7 @@ export function command(
     token: `token-${counter}`,
     guild_id: guildId,
     channel_id: channelId,
-    member: { permissions, user: { id: userId } },
+    member: { permissions, user: { id: userId }, ...(roles ? { roles } : {}) },
     app_permissions: appPermissions,
     data: { name, options },
   };

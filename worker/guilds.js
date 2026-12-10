@@ -1,0 +1,31 @@
+import { PERMISSIONS } from './commands.js';
+
+/** Per-server settings kept in D1 (guild_settings). */
+
+export async function getGuildSettings(db, guildId) {
+  const row = await db.prepare('SELECT host_role_id FROM guild_settings WHERE guild_id = ?').bind(guildId).first();
+  return { hostRoleId: row?.host_role_id ?? null };
+}
+
+/** Set the role that may host; a null roleId clears it. */
+export async function setHostRole(db, guildId, roleId, now) {
+  await db
+    .prepare(
+      'INSERT INTO guild_settings (guild_id, host_role_id, updated_at) VALUES (?, ?, ?) ' +
+        'ON CONFLICT (guild_id) DO UPDATE SET host_role_id = excluded.host_role_id, updated_at = excluded.updated_at',
+    )
+    .bind(guildId, roleId, now)
+    .run();
+}
+
+export async function deleteGuildSettings(db, guildId) {
+  await db.prepare('DELETE FROM guild_settings WHERE guild_id = ?').bind(guildId).run();
+}
+
+const hasBit = (bits, flag) => (bits & flag) === flag;
+
+/** Whether a member may host: Manage Channels, Administrator, or the server's host role. */
+export function canHost({ memberBits, memberRoles, hostRoleId }) {
+  if (hasBit(memberBits, PERMISSIONS.MANAGE_CHANNELS) || hasBit(memberBits, PERMISSIONS.ADMINISTRATOR)) return true;
+  return hostRoleId !== null && memberRoles.includes(hostRoleId);
+}

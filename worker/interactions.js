@@ -1,6 +1,9 @@
 import { PERMISSIONS, REQUIRED_BOT_PERMISSIONS } from './commands.js';
+import { isStartBlocked, isUserBlocked } from './blocklist.js';
 import { getDiscord } from './discord.js';
 import { GAMES, gameByKey } from './games.js';
+import { canHost, getGuildSettings } from './guilds.js';
+import { settingsCommand } from './guildcommands.js';
 import { ORPHAN_GRACE_MS } from './limits.js';
 import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
 import { NEED_MANAGE_SERVER, canReset, rankCommand, resetCommand } from './scorecommands.js';
@@ -13,7 +16,9 @@ const EPHEMERAL = 64;
 const NO_MENTIONS = { parse: [] };
 
 const NEED_SERVER = 'Use this command in a server channel.';
-const NEED_MANAGE = 'You need the Manage Channels permission to host here.';
+const NEED_MANAGE = 'You need the Manage Channels permission or the host role to host here.';
+const USER_BLOCKED = 'You cannot host quiz rooms.';
+const GUILD_BLOCKED = 'This server cannot open quiz rooms.';
 const NO_ROOM = 'There is no room in this channel.';
 const FAILED = 'Something went wrong. Please try again.';
 
@@ -43,6 +48,8 @@ function helpText() {
     '/rooms: list the rooms running in this server',
     '/rank [game|all]: show the leaderboard of this server',
     '/reset <game|all>: reset the scores of this server (Manage Server)',
+    '/settings show: show the settings of this server (Manage Server)',
+    '/settings host-role [role]: set or clear the role that may host (Manage Server)',
     '/help: show this message',
     'Games:',
     ...GAMES.map((game) => `${game.key}: ${game.title}`),
@@ -66,6 +73,9 @@ async function startRoom({ env, discord, interaction, origin, hostUserId }) {
   const key = interaction.data.options?.find((o) => o.name === 'game')?.value ?? GAMES[0].key;
   const game = gameByKey(key);
   if (!game) return discord.editOriginal(token, { content: 'Unknown game.' });
+
+  if (await isUserBlocked(env.DB, hostUserId)) return discord.editOriginal(token, { content: USER_BLOCKED });
+  if (await isStartBlocked(env.DB, guildId)) return discord.editOriginal(token, { content: GUILD_BLOCKED });
 
   const now = Date.now();
   const stub = roomStub(env, guildId, channelId);
@@ -108,7 +118,7 @@ async function startRoom({ env, discord, interaction, origin, hostUserId }) {
   });
 }
 
-async function roomCommand({ env, discord, interaction, origin, name, hostUserId, privileged }) {
+async function roomCommand({ env, discord, interaction, origin, name, hostUserId, memberBits, memberRoles, privileged }) {
   const { guild_id: guildId, channel_id: channelId, token } = interaction;
   const edit = (content) => discord.editOriginal(token, { content });
 
@@ -125,9 +135,13 @@ async function roomCommand({ env, discord, interaction, origin, name, hostUserId
     return edit(['Rooms in this server:', ...lines].join('\n'));
   }
 
+  if (await isUserBlocked(env.DB, hostUserId)) return edit(USER_BLOCKED);
   const room = await findOpenRoomInChannel(env.DB, guildId, channelId);
   if (!room) return edit(NO_ROOM);
-  if (!privileged && room.hostUserId !== hostUserId) return edit(NEED_MANAGE);
+  if (!privileged && room.hostUserId !== hostUserId) {
+    const { hostRoleId } = await getGuildSettings(env.DB, guildId);
+    if (!canHost({ memberBits, memberRoles, hostRoleId })) return edit(NEED_MANAGE);
+  }
   const stub = roomStub(env, guildId, channelId);
 
   if (name === 'end') {
@@ -175,7 +189,8 @@ export async function handleInteraction(request, env, ctx) {
   const privileged = has(memberBits, PERMISSIONS.MANAGE_CHANNELS) || has(memberBits, PERMISSIONS.ADMINISTRATOR);
   const origin = new URL(request.url).origin;
   const discord = getDiscord(env);
-  const context = { env, discord, interaction, origin, name, hostUserId, privileged, memberBits };
+  const memberRoles = interaction.member?.roles ?? [];
+  const context = { env, discord, interaction, origin, name, hostUserId, privileged, memberBits, memberRoles };
 
   let job;
   let respond = deferred;
@@ -186,8 +201,20 @@ export async function handleInteraction(request, env, ctx) {
     if (!canReset(memberBits)) return reply(NEED_MANAGE_SERVER);
     job = resetCommand(context);
     respond = deferredPublic;
+  } else if (name === 'settings') {
+    return settingsCommand(context);
   } else if (name === 'start') {
-    if (!privileged) return reply(NEED_MANAGE);
+    // Members without the permission bits may still hold the server's host role.
+    if (!privileged) {
+      let hostRoleId;
+      try {
+        ({ hostRoleId } = await getGuildSettings(env.DB, interaction.guild_id));
+      } catch (err) {
+        console.error(`interaction /start could not read the settings: ${err?.message ?? err}`);
+        return reply(FAILED);
+      }
+      if (!canHost({ memberBits, memberRoles, hostRoleId })) return reply(NEED_MANAGE);
+    }
     const appBits = parseBits(interaction.app_permissions);
     const missing = has(appBits, PERMISSIONS.ADMINISTRATOR)
       ? []

@@ -17,7 +17,9 @@ export const REQUIRED_BOT_PERMISSIONS = [
   { bit: PERMISSIONS.READ_MESSAGE_HISTORY, name: 'Read Message History' },
 ];
 
+const SUBCOMMAND = 1;
 const STRING_OPTION = 3;
+const ROLE_OPTION = 8;
 const choices = () => GAMES.map(({ title, key }) => ({ name: title, value: key }));
 const gameOption = (required) => ({
   type: STRING_OPTION,
@@ -33,16 +35,29 @@ const scoreOption = (required) => ({
   required,
   choices: [...choices(), { name: 'All games', value: 'all' }],
 });
-const HOST_ONLY = '16';
 const MANAGE_SERVER_ONLY = '32';
 
 export const COMMANDS = [
-  { name: 'start', description: 'Open a quiz room in this channel', default_member_permissions: HOST_ONLY, options: [gameOption(false)] },
-  { name: 'end', description: 'End the quiz room in this channel', default_member_permissions: HOST_ONLY },
-  { name: 'game', description: 'Switch the game in this channel', default_member_permissions: HOST_ONLY, options: [gameOption(true)] },
-  { name: 'host', description: 'Get a new host link for this channel', default_member_permissions: HOST_ONLY },
+  { name: 'start', description: 'Open a quiz room in this channel', options: [gameOption(false)] },
+  { name: 'end', description: 'End the quiz room in this channel' },
+  { name: 'game', description: 'Switch the game in this channel', options: [gameOption(true)] },
+  { name: 'host', description: 'Get a new host link for this channel' },
   { name: 'rooms', description: 'List the quiz rooms running in this server' },
   { name: 'rank', description: "Show this server's leaderboard", options: [scoreOption(false)] },
   { name: 'reset', description: "Reset this server's scores", default_member_permissions: MANAGE_SERVER_ONLY, options: [scoreOption(true)] },
+  {
+    name: 'settings',
+    description: 'Show or change the settings of this server',
+    default_member_permissions: MANAGE_SERVER_ONLY,
+    options: [
+      { type: SUBCOMMAND, name: 'show', description: "Show this server's quiz settings" },
+      {
+        type: SUBCOMMAND,
+        name: 'host-role',
+        description: 'Set or clear the role that may host',
+        options: [{ type: ROLE_OPTION, name: 'role', description: 'The role that may host', required: false }],
+      },
+    ],
+  },
   { name: 'help', description: 'Show the quiz commands' },
 ];
