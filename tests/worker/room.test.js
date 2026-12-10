@@ -6,6 +6,8 @@ import { GAME_KEYS, gameByKey } from '../../worker/games.js';
 import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BLOCK_MS, REACTION_BURST } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
+import { takeBatch } from '../../worker/scorebuffer.js';
+import { applyScoreBatch, topScores } from '../../worker/scores.js';
 import { FINAL_STANDINGS } from '../../worker/texts.js';
 import { applySchema } from './helpers.js';
 
@@ -95,6 +97,39 @@ async function hello(client, role, token) {
 
 const discordCalls = (method, channelId) =>
   devRecorder.calls.filter((call) => call.method === method && call.args[0] === channelId);
+
+const universityTop = (guildId) => topScores(env.DB, guildId, 'universities', 10);
+const aliceRow = { userId: 'u1', name: 'alice', points: 1, correct: 1, attempts: 1, repeats: 0 };
+
+/** Make the room's pending scores due and run its alarm, as the flush timer would. */
+async function flushNow(stub) {
+  await runInDurableObject(stub, (instance, state) => {
+    instance.scores.dueAt = Date.now() - 1000;
+    saveRoom(state.storage.kv, { scores: instance.scores });
+  });
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+}
+
+/** A copy of env whose D1 batch throws; prepare still reaches the real D1. */
+function withFailingBatch(realEnv) {
+  const db = {
+    prepare: (sql) => realEnv.DB.prepare(sql),
+    batch: async () => {
+      throw new Error('D1 batch is down');
+    },
+  };
+  return new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+}
+
+/** Swap the room's env for one whose D1 batch fails; returns the real env to put back. */
+async function failScoreWrites(stub) {
+  let realEnv = null;
+  await runInDurableObject(stub, (instance) => {
+    realEnv = instance.env;
+    instance.env = withFailingBatch(realEnv);
+  });
+  return realEnv;
+}
 
 describe('room durable object', () => {
   it('open returns a host secret once', async () => {
@@ -225,6 +260,8 @@ describe('room durable object', () => {
     } finally {
       devRecorder.addReaction = original;
     }
+    // Write the chat's scores first, so the reaction pause is what the alarm waits for.
+    await flushNow(stub);
     const queued = await runInDurableObject(stub, async (instance, state) => ({
       items: instance.reactions.items,
       pausedUntil: instance.reactions.pausedUntil,
@@ -256,6 +293,8 @@ describe('room durable object', () => {
       devRecorder.addReaction = original;
     }
     expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1']);
+    // Write the chats' scores first, so the reaction pause is what the alarm waits for.
+    await flushNow(stub);
     const queued = await runInDurableObject(stub, async (instance, state) => ({
       items: instance.reactions.items.map((item) => item.messageId),
       pausedUntil: instance.reactions.pausedUntil,
@@ -499,6 +538,7 @@ describe('room durable object', () => {
             }),
           };
         },
+        batch: (statements) => realEnv.DB.batch(statements),
       };
       instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
       instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
@@ -564,5 +604,126 @@ describe('room durable object', () => {
     const { stub, channelId, chat } = await openTestRoom('dev-log');
     await chat('m1', '臺大');
     expect(await stub.devDiscordLog()).toEqual([{ method: 'addReaction', args: [channelId, 'm1', '✅'] }]);
+  });
+});
+
+describe('room scores in D1', () => {
+  it('chat scores reach D1 after the flush', async () => {
+    const { stub, guildId, hostSecret, chat } = await openTestRoom('score-flush');
+    await chat('m1', '臺大');
+    const host = await connect(stub);
+    await hello(host, 'host', hostSecret);
+    send(host, { type: 'cmd', id: 'c1', action: 'guess', text: '政大' });
+    expect((await nextMessage(host, (m) => m.type === 'result')).result).toMatchObject({ status: 'correct' });
+    // The alarm wakes the room when the pending scores are due.
+    const due = await runInDurableObject(stub, async (instance, state) => ({
+      dueAt: instance.scores.dueAt,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(due.dueAt).toBeTypeOf('number');
+    expect(due.alarm).toBe(due.dueAt);
+    expect(await universityTop(guildId)).toEqual([]);
+
+    await flushNow(stub);
+    // The host's guess is not a Discord user's score.
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('switching games writes the scores at once', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-switch');
+    await chat('m1', '臺大');
+    await stub.hostCommand({ action: 'switch', game: 'livehouses' });
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('a flush that reached D1 but was not cleared counts once', async () => {
+    const { stub, code, guildId, chat } = await openTestRoom('score-once');
+    await chat('m1', '臺大');
+    const batch = await runInDurableObject(stub, (instance, state) => {
+      const taken = takeBatch(instance.scores);
+      saveRoom(state.storage.kv, { scores: instance.scores });
+      return structuredClone(taken);
+    });
+    // The batch lands in D1, then the room restarts before it hears back.
+    expect(await applyScoreBatch(env.DB, { roomCode: code, guildId, seq: batch.seq, games: batch.games, now: Date.now() }))
+      .toBe('applied');
+    await evictDurableObject(stub);
+
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+    expect(await runInDurableObject(stub, (instance) => instance.scores.inflight)).toBeNull();
+  });
+
+  it('a failed flush keeps the scores and tries again', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-retry');
+    await chat('m1', '臺大');
+    const realEnv = await failScoreWrites(stub);
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([]);
+    const failed = await runInDurableObject(stub, async (instance, state) => ({
+      retryAt: instance.scores.retryAt,
+      inflight: instance.scores.inflight,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(failed.retryAt).toBeTypeOf('number');
+    expect(failed.inflight?.games).toEqual({ universities: { u1: { name: 'alice', points: 1, correct: 1, attempts: 1, repeats: 0 } } });
+    expect(failed.alarm).toBe(failed.retryAt);
+
+    await runInDurableObject(stub, (instance, state) => {
+      instance.env = realEnv;
+      instance.scores.retryAt = Date.now() - 1000;
+      saveRoom(state.storage.kv, { scores: instance.scores });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+    expect(await runInDurableObject(stub, (instance) => instance.scores.retryAt)).toBeNull();
+  });
+
+  it('ending a room writes its last scores', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-end');
+    await chat('m1', '臺大');
+    await stub.end('command');
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('an end whose flush fails is finished by the retry', async () => {
+    const { stub, code, guildId, chat } = await openTestRoom('score-end-retry');
+    await chat('m1', '臺大');
+    const realEnv = await failScoreWrites(stub);
+    const failure = await stub.end('command').then(() => null, (err) => err);
+    expect(failure?.message).toMatch(/D1 batch is down/);
+    expect((await stub.info()).ending).toBe(true);
+    expect(await universityTop(guildId)).toEqual([]);
+    const endedAt = () => env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first('ended_at');
+    expect(await endedAt()).toBeNull();
+
+    await runInDurableObject(stub, (instance) => {
+      instance.env = realEnv;
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.info()).toMatchObject({ open: false, ending: false });
+    expect(await endedAt()).toBeTypeOf('number');
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('dropped pending scores never reach D1', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-drop');
+    await chat('m1', '臺大');
+    await stub.dropPendingScores('livehouses'); // another game: nothing to drop
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+
+    await chat('m2', '清大');
+    await stub.dropPendingScores('universities');
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('scores survive eviction', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-eviction');
+    await chat('m1', '臺大');
+    await evictDurableObject(stub);
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
   });
 });

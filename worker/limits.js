@@ -20,3 +20,5 @@ export const RESYNC_MIN_MS = 2000;
 export const RECENT_MESSAGE_IDS = 200;
 export const GATEWAY_CHECK_MS = 15_000;
 export const CLIENT_MESSAGE_MAX_CHARS = 4096;
+export const SCORE_FLUSH_MS = 10_000;
+export const SCORE_RETRY_MS = 60_000;

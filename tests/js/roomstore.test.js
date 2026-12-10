@@ -34,6 +34,13 @@ const record = {
   recent: ['m1', 'm2'],
   announced: ['festivals'],
   reactions: { tokens: 3, at: 1000, items: [], pausedUntil: 0 },
+  scores: {
+    nextSeq: 2,
+    pending: { festivals: { u3: { name: 'carol', points: 0, correct: 0, attempts: 1, repeats: 1 } } },
+    inflight: { seq: 1, games: { universities: { u2: { name: 'alice', points: 1, correct: 1, attempts: 1, repeats: 0 } } } },
+    dueAt: 12_000,
+    retryAt: 61_000,
+  },
 };
 
 test('an empty store has no room', () => {
@@ -63,7 +70,9 @@ test('saving part of a record keeps the rest', () => {
 test('the record keys come in order', () => {
   const kv = fakeKv();
   saveRoom(kv, { summary: { games: [] }, ...record });
-  assert.deepEqual(Object.keys(loadRoom(kv)), ['meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'summary']);
+  assert.deepEqual(Object.keys(loadRoom(kv)), [
+    'meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores', 'summary',
+  ]);
 });
 
 test('an unknown key is an error', () => {

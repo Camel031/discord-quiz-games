@@ -1,0 +1,74 @@
+import { SCORE_FLUSH_MS, SCORE_RETRY_MS } from './limits.js';
+import { dropFromTally, isEmptyTally, recordGuess } from './tally.js';
+
+/**
+ * The scores a room has not written to D1 yet, stored with the room as plain JSON:
+ * { nextSeq, pending, inflight, dueAt, retryAt }
+ * - pending: a tally of the guesses since the last batch was taken.
+ * - inflight: { seq, games } being written; it stays, with the same seq, until D1 has it, so a
+ *   retry after a failure or a restart is recognised by D1 (score_flushes) and counted once.
+ * - dueAt: when pending should be written; retryAt: when a failed inflight batch is tried again.
+ * Every function but nextFlushAt changes the buffer it is given.
+ */
+export function newScoreBuffer() {
+  return { nextSeq: 1, pending: {}, inflight: null, dueAt: null, retryAt: null };
+}
+
+/** Record one guess result like recordGuess; the first one since the last batch sets the due time. */
+export function recordPending(buffer, game, userId, name, result, now) {
+  recordGuess(buffer.pending, game, userId, name, result);
+  buffer.dueAt ??= now + SCORE_FLUSH_MS;
+}
+
+/** The batch to write: the inflight one, else pending made inflight under a new seq; null when nothing waits. */
+export function takeBatch(buffer) {
+  if (buffer.inflight !== null) return buffer.inflight;
+  const games = buffer.pending;
+  buffer.pending = {};
+  buffer.dueAt = null;
+  // Only empty games (left by dropScores) or nothing at all: nothing is due.
+  if (isEmptyTally(games)) return null;
+  buffer.inflight = { seq: buffer.nextSeq, games };
+  buffer.nextSeq += 1;
+  return buffer.inflight;
+}
+
+/** D1 has the inflight batch (applied now or before). */
+export function batchApplied(buffer) {
+  buffer.inflight = null;
+  buffer.retryAt = null;
+}
+
+/** Writing the inflight batch failed; it is kept and tried again later. */
+export function batchFailed(buffer, now) {
+  buffer.retryAt = now + SCORE_RETRY_MS;
+}
+
+/**
+ * Forget a game, a player or both (dropFromTally's options) in pending and in the inflight batch.
+ * An inflight batch left with no player is dropped, and its seq is never used again.
+ */
+export function dropScores(buffer, { game = null, userId = null } = {}) {
+  dropFromTally(buffer.pending, { game, userId });
+  if (isEmptyTally(buffer.pending)) {
+    buffer.pending = {};
+    buffer.dueAt = null;
+  }
+  if (buffer.inflight === null) return;
+  dropFromTally(buffer.inflight.games, { game, userId });
+  if (isEmptyTally(buffer.inflight.games)) {
+    buffer.inflight = null;
+    buffer.retryAt = null; // nothing is left to retry
+  }
+}
+
+/**
+ * When the next write should run, or null when none is due. A failed batch must go before the
+ * pending scores, so while it waits its retry time is the next write: an earlier due time would
+ * only try D1 again ahead of the retry time, and again at every alarm after that.
+ * An inflight batch without retryAt is being written, or its write was cut off by a restart;
+ * the latter goes out with the next write, whatever starts it.
+ */
+export function nextFlushAt(buffer) {
+  return buffer.retryAt ?? buffer.dueAt;
+}

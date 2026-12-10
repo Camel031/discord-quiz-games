@@ -20,6 +20,10 @@ import { createWindowLimiter } from './ratelimit.js';
 import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady } from './reactions.js';
 import { closeRoom, hashSecret, newHostSecret } from './registry.js';
 import { loadRoom, saveRoom } from './roomstore.js';
+import {
+  batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
+} from './scorebuffer.js';
+import { applyScoreBatch } from './scores.js';
 import { recordGuess, topPlayers } from './tally.js';
 import { FINAL_STANDINGS, leaderboardText, roomSummaryMessages } from './texts.js';
 
@@ -36,7 +40,11 @@ const ROOM_GONE = 4004;
 const POLICY = 1008;
 
 // Every stored part of an open room; summary exists only once it has ended.
-const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions'];
+const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores'];
+// Host actions after which the scores are written at once (design 10.1: switching games, finishing one).
+const SCORE_WRITE_ACTIONS = ['switch', 'finish'];
+// An ending room writes its scores in at most this many batches (an inflight one, then pending).
+const END_FLUSH_ATTEMPTS = 3;
 // Recorder calls whose first argument is a channel ID.
 const CHANNEL_METHODS = ['addReaction', 'postMessage'];
 
@@ -79,6 +87,7 @@ export class RoomDO extends DurableObject {
     this.chatLimiter = createWindowLimiter({ limit: PLAYER_MESSAGE_LIMIT, windowMs: PLAYER_MESSAGE_WINDOW_MS });
     this.hostLimiter = createWindowLimiter({ limit: HOST_COMMANDS_PER_SECOND, windowMs: 1000 });
     this.ending = null; // the end() in progress, if any
+    this.scoreWrite = null; // the score write in progress, if any; it resolves to its error or null
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
     ctx.blockConcurrencyWhile(async () => this.#load());
   }
@@ -90,6 +99,8 @@ export class RoomDO extends DurableObject {
     this.recent = record?.recent ?? [];
     this.announced = record?.announced ?? [];
     this.reactions = record?.reactions ?? null;
+    // Also kept by a half-ended room, which still has to write it.
+    this.scores = record?.scores ?? newScoreBuffer();
     this.summary = record?.summary ?? null;
     this.room = null; // non-null exactly while the room is open
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
@@ -152,7 +163,8 @@ export class RoomDO extends DurableObject {
     return Object.fromEntries(GAME_KEYS.map((key) => [key, games[key].foundCounted]));
   }
 
-  // The alarm wakes the room at the earliest of its lifetime end, its idle end and the next reaction.
+  // The alarm wakes the room at the earliest of its lifetime end, its idle end, the next reaction
+  // and the next score write.
   async #scheduleAlarm(now) {
     if (!this.#isOpen()) return;
     const times = [this.meta.createdAt + LIFETIME_MS, this.meta.lastActivityAt + IDLE_MS];
@@ -161,7 +173,51 @@ export class RoomDO extends DurableObject {
       const { ready, nextAt } = takeReady(structuredClone(this.reactions), now);
       times.push(ready.length > 0 ? now : nextAt);
     }
+    const flushAt = nextFlushAt(this.scores);
+    if (flushAt !== null) times.push(flushAt);
     await this.ctx.storage.setAlarm(Math.min(...times));
+  }
+
+  /**
+   * Write one batch of scores to D1. Only one write runs at a time; a call during a write waits
+   * for that one. The batch is stored before it is sent and keeps its seq until D1 has it, so a
+   * crash at any point neither loses it nor counts it twice. A failure is logged and retried by
+   * the alarm; with strict the error is thrown as well.
+   */
+  async #flushScores(now, { strict = false } = {}) {
+    this.scoreWrite ??= this.#writeScores(now).finally(() => {
+      this.scoreWrite = null;
+    });
+    const error = await this.scoreWrite;
+    if (error !== null && strict) throw error;
+  }
+
+  async #writeScores(now) {
+    const batch = takeBatch(this.scores);
+    this.#save(['scores']);
+    if (batch === null) return null;
+    const { code: roomCode, guildId } = this.meta;
+    try {
+      await applyScoreBatch(this.env.DB, { roomCode, guildId, seq: batch.seq, games: batch.games, now });
+      batchApplied(this.scores);
+      return null;
+    } catch (err) {
+      console.error('[room] writing scores failed', err.message);
+      batchFailed(this.scores, now);
+      return err;
+    } finally {
+      this.#save(['scores']);
+    }
+  }
+
+  // Before an ending room is closed: an inflight batch, then the pending scores, until nothing waits.
+  async #writeLastScores() {
+    for (let i = 0; i < END_FLUSH_ATTEMPTS; i += 1) {
+      await this.#flushScores(Date.now(), { strict: true });
+      // Look on a copy: takeBatch would make pending inflight.
+      if (takeBatch(structuredClone(this.scores)) === null) return;
+    }
+    throw new Error('scores are still waiting to be written');
   }
 
   // Send the reactions the queue allows now. The queue is saved before sending, so a crash
@@ -215,6 +271,8 @@ export class RoomDO extends DurableObject {
     const now = Date.now();
     this.meta.lastActivityAt = now;
     this.#save(['meta', 'room', 'announced']);
+    // A failed write is logged and retried by the alarm; the command itself succeeded.
+    if (SCORE_WRITE_ACTIONS.includes(action)) await this.#flushScores(now);
     await this.#scheduleAlarm(now);
     return result ?? null;
   }
@@ -258,6 +316,7 @@ export class RoomDO extends DurableObject {
     this.recent = [];
     this.announced = [];
     this.reactions = newReactionQueue(now);
+    this.scores = newScoreBuffer();
     this.summary = null;
     this.room = this.#buildRoom(current);
     this.#save(OPEN_PARTS);
@@ -281,7 +340,10 @@ export class RoomDO extends DurableObject {
 
     const game = this.room.current;
     const { guesses, statuses, completed } = await handleChat(this.room, { authorId, name, content });
-    for (const { result } of guesses) recordGuess(this.tally, result.game, authorId, name, result);
+    for (const { result } of guesses) {
+      recordGuess(this.tally, result.game, authorId, name, result);
+      recordPending(this.scores, result.game, authorId, name, result, now);
+    }
     enqueue(this.reactions, statuses.map((status) => ({ channelId, messageId, status })));
     const announce = completed && !this.announced.includes(game);
     if (announce) this.announced.push(game);
@@ -312,6 +374,19 @@ export class RoomDO extends DurableObject {
     return { hostSecret };
   }
 
+  /**
+   * Forget the scores of one game (or every game when game is null) that are not in D1 yet.
+   * A batch already sent cannot be called back, so this returns only after any write in progress
+   * has finished: a caller that deletes D1 rows afterwards also removes what that write added.
+   */
+  async dropPendingScores(game) {
+    if (!this.#isOpen() && !this.#isHalfEnded()) return;
+    // A write's failure is already logged and retried by its own caller; here it only has to be over.
+    while (this.scoreWrite !== null) await this.scoreWrite;
+    dropScores(this.scores, { game });
+    this.#save(['scores']);
+  }
+
   async end(reason) {
     if (this.ending !== null) return this.ending;
     if (this.meta?.endedAt != null) return { summary: this.summary };
@@ -322,19 +397,21 @@ export class RoomDO extends DurableObject {
     return this.ending;
   }
 
-  // A retry after a failure only redoes the D1 and storage steps; the announcement runs once.
+  // A retry after a failure only redoes the score, D1 and storage steps; the announcement runs once.
   async #finish(reason) {
     if (this.#isOpen()) await this.#announceEnd(reason);
+    await this.#writeLastScores();
     await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
     await this.#gatewayCall(this.meta.guildId, 'unregister', this.meta.guildId, this.meta.channelId);
     await this.ctx.storage.deleteAll();
     this.meta = { ...this.meta, endedAt: this.meta.endingAt };
+    this.scores = newScoreBuffer(); // deleteAll removed the stored one, which is fully written
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary: this.summary });
     return { summary: this.summary };
   }
 
   // The end marker and summary are stored before anyone is told, and the room stops taking
-  // answers, commands and viewers from here on.
+  // answers, commands and viewers from here on. The scores stay until #finish has written them.
   async #announceEnd(reason) {
     const summary = this.#summary();
     this.meta = { ...this.meta, endingAt: Date.now(), endReason: reason };
@@ -344,7 +421,7 @@ export class RoomDO extends DurableObject {
     this.recent = [];
     this.announced = [];
     this.reactions = null;
-    saveRoom(this.ctx.storage.kv, { meta: this.meta, summary });
+    saveRoom(this.ctx.storage.kv, { meta: this.meta, summary, scores: this.scores });
     this.#broadcast({ type: 'ended', summary });
     for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
     const discord = getDiscord(this.env);
@@ -392,7 +469,10 @@ export class RoomDO extends DurableObject {
     } else if (now >= this.meta.lastActivityAt + IDLE_MS) {
       await this.end('idle');
     } else {
+      // Reactions first: a slow D1 write must not hold them back.
       await this.#flushReactions(now);
+      const flushAt = nextFlushAt(this.scores);
+      if (flushAt !== null && flushAt <= now) await this.#flushScores(now);
       await this.#scheduleAlarm(now);
     }
   }
