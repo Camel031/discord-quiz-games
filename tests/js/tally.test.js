@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { recordGuess, topPlayers, topRepeats } from '../../worker/tally.js';
+import { dropFromTally, isEmptyTally, mergeTally, recordGuess, topPlayers, topRepeats } from '../../worker/tally.js';
 
 const result = (gained, status) => ({ gained, status });
 const stats = (tally, game, id) => {
@@ -88,4 +88,53 @@ test('ties keep insertion order with snowflake-sized ids, like scores.py', () =>
   // All four have 2 points; bob has more correct, zed and amy tie on tries and keep insertion order.
   assert.deepEqual(topPlayers(tally, 'g', 10).map((s) => s.name), ['bob', 'zed', 'amy', 'cat']);
   assert.deepEqual(topRepeats(tally, 'g', 10).map((s) => s.name), ['zed', 'amy', 'bob', 'cat', 'dan']);
+});
+
+test('mergeTally adds the counts and keeps the newer name', () => {
+  const into = { g: { 1: { name: 'old', points: 2, correct: 1, attempts: 3, repeats: 0 } } };
+  const from = {
+    g: { 1: { name: 'new', points: 1, correct: 1, attempts: 1, repeats: 2 }, 2: { name: 'bob', points: 5, correct: 2, attempts: 2, repeats: 0 } },
+    h: { 1: { name: 'new', points: 1, correct: 0, attempts: 1, repeats: 0 } },
+  };
+  const merged = mergeTally(into, from);
+  assert.equal(merged, into);
+  assert.deepEqual(into.g['1'], { name: 'new', points: 3, correct: 2, attempts: 4, repeats: 2 });
+  assert.deepEqual(into.g['2'], from.g['2']);
+  assert.deepEqual(into.h['1'], from.h['1']);
+  // The merged-in stats are copies, not shared with the source.
+  into.g['2'].points = 99;
+  assert.equal(from.g['2'].points, 5);
+});
+
+test('isEmptyTally', () => {
+  assert.equal(isEmptyTally({}), true);
+  assert.equal(isEmptyTally({ universities: {} }), true);
+  assert.equal(isEmptyTally({ universities: { 1: { name: 'a', points: 0, correct: 0, attempts: 0, repeats: 0 } } }), false);
+});
+
+test('dropFromTally by game, by user and both', () => {
+  const build = () => {
+    const tally = {};
+    recordGuess(tally, 'a', '1', 'x', result(1, 'correct'));
+    recordGuess(tally, 'a', '2', 'y', result(1, 'correct'));
+    recordGuess(tally, 'b', '1', 'x', result(1, 'correct'));
+    return tally;
+  };
+  let tally = build();
+  assert.equal(dropFromTally(tally, { game: 'a' }), tally);
+  assert.deepEqual(Object.keys(tally), ['b']);
+
+  tally = build();
+  dropFromTally(tally, { userId: '1' });
+  assert.deepEqual(Object.keys(tally.a), ['2']);
+  assert.equal(isEmptyTally({ b: tally.b }), true);
+
+  tally = build();
+  dropFromTally(tally, { game: 'a', userId: '1' });
+  assert.deepEqual(Object.keys(tally.a), ['2']);
+  assert.deepEqual(Object.keys(tally.b), ['1']);
+
+  tally = build();
+  dropFromTally(tally, {});
+  assert.deepEqual(tally, {});
 });
