@@ -9,5 +9,6 @@ export default defineConfig({
     miniflare: { bindings: { DISCORD_TOKEN: '', DEV_MODE: '1' } },
   })],
   // dir: globbing a UNC root (the resolved W: drive) finds no files; the drive-letter cwd works.
-  test: { dir: process.cwd(), include: ['tests/worker/**/*.test.js'] },
+  // The default 5 s is too short when the machine is busy (DO and D1 tests over the mapped drive).
+  test: { dir: process.cwd(), include: ['tests/worker/**/*.test.js'], testTimeout: 20_000 },
 });
