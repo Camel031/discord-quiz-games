@@ -75,11 +75,13 @@ export async function listOpenRooms(db, guildId) {
   return results.map(toRoom);
 }
 
-/** The open rooms of every server, oldest first, up to MAX_ROOMS_TOTAL (the limit openRoom keeps). */
+/**
+ * Every open room of every server, oldest first. Not cut at MAX_ROOMS_TOTAL: starts at the same
+ * moment can pass that limit, and a room left out would keep a deleted player's data.
+ */
 export async function listAllOpenRooms(db) {
   const { results } = await db
-    .prepare(`SELECT ${COLUMNS} FROM rooms WHERE ended_at IS NULL ORDER BY created_at LIMIT ?`)
-    .bind(MAX_ROOMS_TOTAL)
+    .prepare(`SELECT ${COLUMNS} FROM rooms WHERE ended_at IS NULL ORDER BY created_at`)
     .all();
   return results.map(toRoom);
 }

@@ -1,9 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { MAX_ROOMS_TOTAL } from '../../worker/limits.js';
 import {
   closeRoom,
   findOpenRoom,
   hashSecret,
+  listAllOpenRooms,
   newHostSecret,
   newRoomCode,
   openRoom,
@@ -93,5 +95,22 @@ describe('room registry', () => {
     }
     await env.DB.batch(inserts);
     expect(await open('gx', 'c1')).toEqual({ full: 'total' });
+  });
+
+  it('every open room is listed, even past the total limit', async () => {
+    // Starts at the same moment can pass the limit, since openRoom counts before it inserts.
+    const codes = Array.from({ length: MAX_ROOMS_TOTAL + 2 }, (_, i) => `over${i}`);
+    const insert = env.DB.prepare(
+      'INSERT INTO rooms (code, guild_id, channel_id, host_user_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    await env.DB.batch([
+      ...codes.map((code, i) => insert.bind(code, `guild-${code}`, 'c', 'u', 1000 + i, null)),
+      insert.bind('over-ended', 'guild-over-ended', 'c', 'u', 1000, 2000),
+    ]);
+    try {
+      expect((await listAllOpenRooms(env.DB)).map((room) => room.code)).toEqual(codes);
+    } finally {
+      await env.DB.prepare("DELETE FROM rooms WHERE code LIKE 'over%'").run();
+    }
   });
 });
