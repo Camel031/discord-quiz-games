@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { globSync, readFileSync } from 'node:fs';
 
 const PAGES = ['privacy', 'terms', 'credits'];
 const SECTIONS = {
@@ -9,6 +9,13 @@ const SECTIONS = {
   credits: ['universities', 'livehouses', 'festivals', 'wristbands'],
 };
 const CONTACT = 'contact@camel0311.dev';
+// Who runs each host the game pages load from, by the name the privacy policy uses.
+const PROVIDERS = {
+  'cdn.jsdelivr.net': 'jsDelivr',
+  'cdnjs.cloudflare.com': 'Cloudflare',
+  'fonts.googleapis.com': 'Google Fonts',
+  'fonts.gstatic.com': 'Google Fonts',
+};
 
 // Characters that only exist in Simplified Chinese, escaped so this file does not contain them.
 const SIMPLIFIED = new RegExp(`[${[
@@ -32,10 +39,16 @@ function section(page, id) {
   return match[1];
 }
 
-test('every page is in Traditional Chinese and has its sections', () => {
+const textOf = (markup) => markup.replace(/<[^>]+>/g, '').trim();
+
+test('every page is in Traditional Chinese and every section has a heading and text', () => {
   for (const page of PAGES) {
     assert.match(html[page], /<html lang="zh-Hant">/);
-    for (const id of SECTIONS[page]) section(page, id);
+    for (const id of SECTIONS[page]) {
+      const [, heading, body] = section(page, id).match(/^\s*<h2>(.*?)<\/h2>(.*)$/s) ?? [];
+      assert.ok(textOf(heading ?? ''), `${page}.html #${id} has no heading`);
+      assert.ok(textOf(body.replace(/<h3>.*?<\/h3>/gs, '')), `${page}.html #${id} has no text`);
+    }
   }
 });
 
@@ -57,8 +70,24 @@ test('the privacy policy says that room records are kept for good', () => {
   assert.ok(section('privacy', 'retention').includes('永久'));
 });
 
-test('the privacy policy says that the block list outlives the other deletions', () => {
-  assert.ok(section('privacy', 'deletion').includes('封鎖名單'));
+test('the privacy policy says that the block list outlives both kinds of deletion', () => {
+  const parts = section('privacy', 'deletion').split('<h3>').slice(1);
+  for (const trigger of ['<code>/profile delete</code>', '把 bot 移出伺服器']) {
+    const part = parts.find((text) => text.includes(trigger));
+    assert.ok(part, `no part of #deletion explains ${trigger}`);
+    assert.ok(part.includes('封鎖名單'), `the part about ${trigger} does not name the block list`);
+  }
+});
+
+test('the privacy policy names everyone the game pages load from', () => {
+  const games = new URL('../../games/', import.meta.url);
+  const pages = globSync('*/index.html', { cwd: games }).map((file) => readFileSync(new URL(file, games), 'utf8'));
+  const hosts = new Set(pages.flatMap((page) => [...page.matchAll(/https?:\/\/([^/"'\s]+)/g)].map((m) => m[1])));
+  assert.ok(hosts.size > 0);
+  for (const host of hosts) {
+    assert.ok(PROVIDERS[host], `add ${host} to the privacy policy and to PROVIDERS`);
+    assert.ok(section('privacy', 'third-parties').includes(PROVIDERS[host]), `${host}: ${PROVIDERS[host]}`);
+  }
 });
 
 test('every game credits its border data', () => {

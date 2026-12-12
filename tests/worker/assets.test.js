@@ -52,9 +52,10 @@ test('the policy pages are served with the frame headers', async () => {
   }
 });
 
-test('shell has the public footer links', async () => {
+test('shell has the public footer links, hidden until public mode is known', async () => {
   const res = await get('/shell/');
   expect(res.status).toBe(200);
   const html = await res.text();
+  expect(html).toMatch(/<footer id="publicFooter"[^>]* hidden[ >]/);
   for (const page of ['privacy', 'terms', 'credits']) expect(html).toContain(`href="/about/${page}.html"`);
 });
