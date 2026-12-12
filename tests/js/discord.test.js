@@ -219,3 +219,23 @@ test('webhook failures never log the interaction token', async () => {
   assert.match(logged[0], /\/webhooks\/app\/:token\/messages\/@original/);
   assert.match(logged[1], /\/webhooks\/app\/:token/);
 });
+
+test('thread member failures never log the user ID', async (t) => {
+  const userId = '123456789012345678';
+  const errors = t.mock.method(console, 'error', () => {});
+  const answers = [
+    async () => new Response('{}', { status: 404 }),
+    async () => {
+      throw new Error(`no route to ${userId}`);
+    },
+  ];
+  for (const fetchImpl of answers) {
+    const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl });
+    assert.equal((await client.getThreadMember('c1', userId)).ok, false);
+  }
+  const logged = errors.mock.calls.map((call) => call.arguments.join(' '));
+  assert.deepEqual(logged, [
+    'discord GET /channels/c1/thread-members/:user failed with status 404',
+    'discord GET /channels/c1/thread-members/:user network error',
+  ]);
+});

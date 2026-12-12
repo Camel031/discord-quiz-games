@@ -6,9 +6,12 @@ export const USER_AGENT = 'DiscordBot (https://github.com/Camel031/discord-quiz-
 
 const NO_MENTIONS = { parse: [] };
 
-// Webhook routes carry the interaction token in the path; keep it out of logs.
+// Webhook routes carry the interaction token in the path and thread member routes a user ID; keep
+// both out of logs.
 function redactPath(path) {
-  return path.replace(/^(\/webhooks\/[^/]+)\/[^/]+/, '$1/:token');
+  return path
+    .replace(/^(\/webhooks\/[^/]+)\/[^/]+/, '$1/:token')
+    .replace(/(\/thread-members)\/[^/]+/, '$1/:user');
 }
 
 export function createDiscordClient({ token, appId, fetchImpl = fetch }) {
