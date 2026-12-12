@@ -168,13 +168,15 @@ export class RoomDO extends DurableObject {
     saveRoom(this.ctx.storage.kv, record);
   }
 
-  #sockets(roles) {
-    return this.ctx.getWebSockets().filter((ws) => roles.includes(ws.deserializeAttachment()?.role));
-  }
-
-  // A closed socket stays in getWebSockets() until the browser answers, which it may never do.
+  // getWebSockets() also lists closed sockets: one the room closed until the browser answers, which
+  // it may never do, and one the browser closed until webSocketClose has finished. Only #announceEnd
+  // needs those too.
   #openSockets() {
     return this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.OPEN);
+  }
+
+  #sockets(roles) {
+    return this.#openSockets().filter((ws) => roles.includes(ws.deserializeAttachment()?.role));
   }
 
   // When each connection that has not said hello yet is closed, as [socket, time].

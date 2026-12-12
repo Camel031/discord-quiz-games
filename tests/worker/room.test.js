@@ -1,6 +1,6 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
 import {
@@ -919,6 +919,8 @@ describe('connection limits', () => {
   const asClient = (key) => ({ 'X-Quiz-Client': key });
   const attachments = (stub) =>
     runInDurableObject(stub, (instance, state) => state.getWebSockets().map((ws) => ws.deserializeAttachment()));
+  const readyStates = (stub) =>
+    runInDurableObject(stub, (instance, state) => state.getWebSockets().map((ws) => ws.readyState));
   const alarmOf = (stub) => runInDurableObject(stub, (instance, state) => state.storage.getAlarm());
   const reasonOf = async (client) => {
     const { code, reason } = await closed(client);
@@ -1014,8 +1016,7 @@ describe('connection limits', () => {
     ws.accept({ allowHalfOpen: true }); // it never answers the close frame
     await ageSockets(stub);
     expect(await runDurableObjectAlarm(stub)).toBe(true);
-    const states = () => runInDurableObject(stub, (instance, state) => state.getWebSockets().map((s) => s.readyState));
-    expect(await states()).toEqual([WebSocket.CLOSING]);
+    expect(await readyStates(stub)).toEqual([WebSocket.CLOSING]);
     expect(await stub.connectionCounts()).toEqual({});
     // Its passed deadline does not bring the alarm back at once, and what it still sends is dropped.
     expect(await alarmOf(stub)).toBeGreaterThan(Date.now() + HELLO_TIMEOUT_MS);
@@ -1140,6 +1141,79 @@ describe('connection limits', () => {
     await closed(viewer);
     await waitFor(() => calls.length > 0);
     expect(calls).toEqual([['release', roomName(guildId, channelId), KEY]]);
+    await stub.end('host');
+  });
+
+  it('browsers that left are gone at once, however slow the counter is', async () => {
+    const { stub, hostSecret, guildId, channelId } = await openTestRoom('slow-release');
+    const waiting = [];
+    const calls = await recordingCounter(stub, {
+      admit: 'ok',
+      release: () => new Promise((resolve) => {
+        waiting.push(resolve);
+      }),
+    });
+    const host = await connect(stub, asClient(KEY));
+    await hello(host, 'host', hostSecret);
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    const stays = await connect(stub, asClient(KEY));
+    await hello(stays, 'viewer');
+    // Per the workerd source, getWebSockets() lists a socket until its webSocketClose has finished.
+    // The runtime of these tests drops it before that, so keep the list as it is now.
+    await runInDurableObject(stub, (instance, state) => {
+      const listed = state.getWebSockets();
+      state.getWebSockets = () => listed;
+    });
+    for (const client of [host, viewer]) {
+      client.ws.close(1000, 'bye');
+      await closed(client);
+    }
+    await waitFor(() => waiting.length === 2);
+    expect(await attachments(stub)).toHaveLength(3);
+
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const { viewers } = await stub.info();
+      await stub.hostCommand({ action: 'guess', text: '臺大' });
+      await nextMessage(stays, (m) => m.type === 'event' && m.kind === 'found');
+      expect({ viewers, logged: errors.mock.calls.map(String) }).toEqual({ viewers: 1, logged: [] });
+      await stub.rotateHostSecret();
+      await stub.end('host');
+      expect((await closed(stays)).code).toBe(4004);
+      expect(errors.mock.calls).toEqual([]);
+    } finally {
+      errors.mockRestore();
+      await runInDurableObject(stub, (instance, state) => {
+        waiting.forEach((resolve) => resolve());
+        delete state.getWebSockets;
+      });
+    }
+    await waitFor(async () => (await attachments(stub)).length === 0);
+    const name = roomName(guildId, channelId);
+    expect(calls.filter(([method]) => method !== 'admit')).toEqual([
+      ['release', name, KEY], ['release', name, KEY], ['dropRoom', name],
+    ]);
+  });
+
+  it('a flooding viewer who ignores the close frame gets no more events', async () => {
+    const { stub } = await openTestRoom('flood-ignored');
+    const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+    const ws = res.webSocket;
+    ws.accept({ allowHalfOpen: true }); // it never answers the close frame
+    ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
+    for (let i = 0; i < CLIENT_MESSAGE_LIMIT; i += 1) ws.send(JSON.stringify({ type: 'resync' }));
+    await waitFor(async () => (await readyStates(stub))[0] === WebSocket.CLOSING);
+    expect((await attachments(stub))[0].role).toBe('viewer');
+
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const { viewers } = await stub.info();
+      await stub.hostCommand({ action: 'guess', text: '臺大' });
+      expect({ viewers, logged: errors.mock.calls.map(String) }).toEqual({ viewers: 0, logged: [] });
+    } finally {
+      errors.mockRestore();
+    }
     await stub.end('host');
   });
 
