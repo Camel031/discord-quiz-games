@@ -631,6 +631,51 @@ describe('room durable object', () => {
     expect(await first.chat('m1', '臺大')).toEqual({ statuses: ['correct'], ignored: null });
   });
 
+  it('an ended room keeps its summary but not the host', async () => {
+    const { stub, code, guildId, channelId, chat } = await openTestRoom('ended-meta');
+    await chat('m1', '臺大');
+    await stub.end('host');
+    const stored = await runInDurableObject(stub, async (instance, state) => ({
+      meta: state.storage.kv.get('meta'),
+      summary: state.storage.kv.get('summary'),
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(stored.meta).not.toHaveProperty('hostUserId');
+    expect(stored.meta).not.toHaveProperty('hostHash');
+    expect(stored.meta).toMatchObject({ code, guildId, channelId, endReason: 'host' });
+    expect(stored.meta.endedAt).toBeTypeOf('number');
+    expect(stored.summary.games[0]).toMatchObject({ key: 'universities', found: 1 });
+    expect(stored.alarm).toBeNull();
+  });
+
+  it('erase only removes an ended room', async () => {
+    const { stub, code, chat } = await openTestRoom('erase');
+    expect(await stub.erase()).toBe(false);
+    expect(await stub.info()).toMatchObject({ open: true, code });
+
+    // A half-ended room still has scores to write, so it is not erased either. The idle alarm ends
+    // the room and its score write fails.
+    await chat('m1', '臺大');
+    const realEnv = await failScoreWrites(stub);
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    const failure = await runDurableObjectAlarm(stub).then(() => null, (err) => err);
+    expect(failure?.message).toMatch(/D1 batch is down/);
+    expect((await stub.info()).ending).toBe(true);
+    expect(await stub.erase()).toBe(false);
+    await runInDurableObject(stub, (instance) => {
+      instance.env = realEnv;
+    });
+    await stub.end('idle');
+
+    expect(await stub.erase()).toBe(true);
+    expect((await stub.info()).code).toBeNull();
+    const stored = await runInDurableObject(stub, (instance, state) => [state.storage.kv.get('meta'), state.storage.kv.get('summary')]);
+    expect(stored).toEqual([undefined, undefined]);
+  });
+
   it('dev mode returns the Discord calls of this channel', async () => {
     const { stub, channelId, chat } = await openTestRoom('dev-log');
     await chat('m1', '臺大');

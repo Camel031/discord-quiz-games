@@ -30,3 +30,8 @@ export const RECONCILE_MS = 5 * 60 * 1000;
 export const IDENTIFY_DAILY_BUDGET = 300;
 // Extra wait before identifying again after the 1st, 2nd, ... invalid session in a row; the last repeats.
 export const IDENTIFY_BACKOFF_MS = [0, 15_000, 60_000, 300_000, 900_000];
+// The daily purge forgets score flush markers (score_flushes) this old, long after any retry of
+// their batch. Ended rooms are kept for good (owner decision Q5).
+export const SCORE_FLUSH_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
+// Ended rooms erased per server removal run; the rest wait for a later READY cleanup.
+export const ROOM_ERASE_BATCH = 100;

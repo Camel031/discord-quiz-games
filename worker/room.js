@@ -25,7 +25,7 @@ import {
   batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
 } from './scorebuffer.js';
 import { applyScoreBatch } from './scores.js';
-import { recordGuess, topPlayers } from './tally.js';
+import { dropFromTally, recordGuess, topPlayers } from './tally.js';
 import { FINAL_STANDINGS, leaderboardText, roomSummaryMessages } from './texts.js';
 
 const HOST_NAME = '主持人';
@@ -421,6 +421,32 @@ export class RoomDO extends DurableObject {
     this.#save(['scores']);
   }
 
+  /**
+   * Forget one player (/profile delete): their tally, their scores not in D1 yet and their user ID
+   * as the host. Like dropPendingScores it returns only after any write in progress has finished.
+   * The live answers and the unlock list carry nicknames only and go when the room ends.
+   */
+  async forgetUser(userId) {
+    while (this.scoreWrite !== null) await this.scoreWrite;
+    // Checked after the wait: the room may have ended meanwhile, and an ended room keeps neither.
+    if (!this.#isOpen() && !this.#isHalfEnded()) return;
+    dropFromTally(this.tally, { userId });
+    dropScores(this.scores, { userId });
+    if (this.meta.hostUserId === userId) this.meta.hostUserId = '';
+    this.#save(['meta', 'tally', 'scores']);
+  }
+
+  /**
+   * Delete everything stored for an ended room (its server removed the bot). An open or half-ended
+   * room is left alone and false returned; a channel that never had a room counts as erased.
+   */
+  async erase() {
+    if (this.#isOpen() || this.#isHalfEnded()) return false;
+    await this.ctx.storage.deleteAll();
+    this.#load(); // nothing is stored now, so every field goes back to its initial value
+    return true;
+  }
+
   async end(reason) {
     if (this.ending !== null) return this.ending;
     if (this.meta?.endedAt != null) return { summary: this.summary };
@@ -438,7 +464,9 @@ export class RoomDO extends DurableObject {
     await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
     await this.#gatewayCall(this.meta.guildId, 'unregister', this.meta.guildId, this.meta.channelId);
     await this.ctx.storage.deleteAll();
-    this.meta = { ...this.meta, endedAt: this.meta.endingAt };
+    // The ended record is kept for good (owner decision Q5), without the host's user ID or secret hash.
+    const { hostUserId: _hostUserId, hostHash: _hostHash, ...kept } = this.meta;
+    this.meta = { ...kept, endedAt: this.meta.endingAt };
     this.scores = newScoreBuffer(); // deleteAll removed the stored one, which is fully written
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary: this.summary });
     return { summary: this.summary };

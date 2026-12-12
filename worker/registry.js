@@ -4,6 +4,8 @@ const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 // Largest multiple of 36 that fits in a byte; bytes at or above it are redrawn to avoid bias.
 const BYTE_LIMIT = 252;
 const INSERT_ATTEMPTS = 5;
+// D1 takes at most 100 bound parameters per statement, so room codes are deleted this many at a time.
+const CODES_PER_DELETE = 90;
 
 /** Name of the Room DO for one channel. */
 export function roomName(guildId, channelId) {
@@ -73,8 +75,51 @@ export async function listOpenRooms(db, guildId) {
   return results.map(toRoom);
 }
 
+/** The open rooms of every server, oldest first, up to MAX_ROOMS_TOTAL (the limit openRoom keeps). */
+export async function listAllOpenRooms(db) {
+  const { results } = await db
+    .prepare(`SELECT ${COLUMNS} FROM rooms WHERE ended_at IS NULL ORDER BY created_at LIMIT ?`)
+    .bind(MAX_ROOMS_TOTAL)
+    .all();
+  return results.map(toRoom);
+}
+
 export async function closeRoom(db, code, now) {
   await db.prepare('UPDATE rooms SET ended_at = ? WHERE code = ? AND ended_at IS NULL').bind(now, code).run();
+}
+
+/** Take a user's ID out of every room record, open or ended (/profile delete). */
+export async function clearHostUser(db, userId) {
+  await db.prepare("UPDATE rooms SET host_user_id = '' WHERE host_user_id = ?").bind(userId).run();
+}
+
+/** Up to limit ended rooms of a server, oldest end first, as [{ code, channelId }]. */
+export async function listEndedRoomCodes(db, guildId, limit) {
+  const { results } = await db
+    .prepare('SELECT code, channel_id FROM rooms WHERE guild_id = ? AND ended_at IS NOT NULL ORDER BY ended_at, code LIMIT ?')
+    .bind(guildId, limit)
+    .all();
+  return results.map((row) => ({ code: row.code, channelId: row.channel_id }));
+}
+
+/** How many room records, open or ended, a server still has. */
+export async function countGuildRooms(db, guildId) {
+  return db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE guild_id = ?').bind(guildId).first('n');
+}
+
+export async function deleteRooms(db, codes) {
+  const statements = [];
+  for (let i = 0; i < codes.length; i += CODES_PER_DELETE) {
+    const chunk = codes.slice(i, i + CODES_PER_DELETE);
+    statements.push(db.prepare(`DELETE FROM rooms WHERE code IN (${chunk.map(() => '?').join(', ')})`).bind(...chunk));
+  }
+  if (statements.length > 0) await db.batch(statements);
+}
+
+/** Every server that has a room record, open or ended. */
+export async function listRoomGuildIds(db) {
+  const { results } = await db.prepare('SELECT DISTINCT guild_id FROM rooms').all();
+  return results.map((row) => row.guild_id);
 }
 
 /**

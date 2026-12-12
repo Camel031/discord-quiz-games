@@ -111,6 +111,12 @@ export async function deleteGuildScores(db, guildId) {
   await db.prepare('DELETE FROM scores WHERE guild_id = ?').bind(guildId).run();
 }
 
+/** Every server that has scores. */
+export async function listScoreGuildIds(db) {
+  const { results } = await db.prepare('SELECT DISTINCT guild_id FROM scores').all();
+  return results.map((row) => row.guild_id);
+}
+
 /** Forget flush markers applied before the given time. */
 export async function purgeScoreFlushes(db, before) {
   await db.prepare('DELETE FROM score_flushes WHERE applied_at < ?').bind(before).run();

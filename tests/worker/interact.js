@@ -58,3 +58,9 @@ export function command(
     data: { name, options },
   };
 }
+
+/** A slash command from a direct message with the bot: only user, no guild_id or member. */
+export function directMessage(name, { options, userId = 'user-1' } = {}) {
+  counter += 1;
+  return { type: 2, token: `token-${counter}`, user: { id: userId }, data: { name, options } };
+}

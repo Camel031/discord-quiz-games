@@ -3,7 +3,7 @@ import { isStartBlocked, isUserBlocked } from './blocklist.js';
 import { getDiscord } from './discord.js';
 import { GAMES, gameByKey } from './games.js';
 import { canHost, getGuildSettings } from './guilds.js';
-import { settingsCommand } from './guildcommands.js';
+import { profileCommand, settingsCommand } from './guildcommands.js';
 import { ORPHAN_GRACE_MS } from './limits.js';
 import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
 import { NEED_MANAGE_SERVER, canReset, rankCommand, resetCommand } from './scorecommands.js';
@@ -50,6 +50,7 @@ function helpText() {
     '/reset <game|all>: reset the scores of this server (Manage Server)',
     '/settings show: show the settings of this server (Manage Server)',
     '/settings host-role [role]: set or clear the role that may host (Manage Server)',
+    '/profile delete: delete your quiz scores in every server',
     '/help: show this message',
     'Games:',
     ...GAMES.map((game) => `${game.key}: ${game.title}`),
@@ -159,6 +160,21 @@ async function roomCommand({ env, discord, interaction, origin, name, hostUserId
   return edit(`New host link (the old one stops working): ${viewerUrl(origin, room.code)}#host=${hostSecret}`);
 }
 
+// The work of a command after its deferred reply; a failure is logged and the reply says so.
+function runAfterReply(ctx, discord, interaction, job) {
+  const { name } = interaction.data;
+  ctx.waitUntil(
+    job.catch(async (err) => {
+      console.error(`interaction /${name} failed: ${err?.message ?? err}`);
+      try {
+        await discord.editOriginal(interaction.token, { content: FAILED });
+      } catch (editErr) {
+        console.error(`interaction /${name} could not report the failure: ${editErr?.message ?? editErr}`);
+      }
+    }),
+  );
+}
+
 export async function handleInteraction(request, env, ctx) {
   const body = await request.text();
   const valid = await verifyDiscordRequest({
@@ -182,6 +198,13 @@ export async function handleInteraction(request, env, ctx) {
 
   const name = interaction.data.name;
   if (name === 'help') return reply(helpText());
+  // A player's own data: also from a direct message with the bot, so before the server check.
+  // Deleting cannot be undone, so it never runs for any other subcommand.
+  if (name === 'profile' && interaction.data.options?.some((o) => o.name === 'delete')) {
+    const discord = getDiscord(env);
+    runAfterReply(ctx, discord, interaction, profileCommand({ env, discord, interaction }));
+    return deferred();
+  }
   if (!interaction.guild_id) return reply(NEED_SERVER);
 
   const hostUserId = interaction.member?.user?.id ?? null;
@@ -228,15 +251,6 @@ export async function handleInteraction(request, env, ctx) {
     return reply('Unknown command.');
   }
 
-  ctx.waitUntil(
-    job.catch(async (err) => {
-      console.error(`interaction /${name} failed: ${err?.message ?? err}`);
-      try {
-        await discord.editOriginal(interaction.token, { content: FAILED });
-      } catch (editErr) {
-        console.error(`interaction /${name} could not report the failure: ${editErr?.message ?? editErr}`);
-      }
-    }),
-  );
+  runAfterReply(ctx, discord, interaction, job);
   return respond();
 }

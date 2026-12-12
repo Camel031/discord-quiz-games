@@ -14,6 +14,7 @@ import {
   utcDay,
 } from './gatewaycore.js';
 import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET, RECONCILE_MS } from './limits.js';
+import { cleanupGuilds, removeGuild } from './privacy.js';
 import { roomName } from './registry.js';
 
 const NORMAL_CLOSE = 1000;
@@ -23,11 +24,12 @@ const IDENTIFY_CAP = 'identify-cap';
 
 /**
  * Holds the Discord Gateway connection for one shard and forwards chat messages to the rooms
- * registered here. Storage (ctx.storage.kv): channels (roomName array), session
- * ({ sessionId, resumeUrl, seq }), shard, identify ({ day, count }: Identify calls on that UTC
- * day), reconciledAt (the last check of the channels against their rooms) and reconnectAt (the
- * time of a delayed connect that is waiting for its alarm). The constructor never opens a socket;
- * register and alarm do. All timing uses the DO alarm.
+ * registered here; READY and GUILD_DELETE also start the data deletion of servers the bot left.
+ * Storage (ctx.storage.kv): channels (roomName array), session ({ sessionId, resumeUrl, seq }),
+ * shard, identify ({ day, count }: Identify calls on that UTC day), reconciledAt (the last check
+ * of the channels against their rooms) and reconnectAt (the time of a delayed connect that is
+ * waiting for its alarm). The constructor never opens a socket; register and alarm do. All timing
+ * uses the DO alarm.
  */
 export class GatewayDO extends DurableObject {
   constructor(ctx, env) {
@@ -258,6 +260,8 @@ export class GatewayDO extends DurableObject {
     for (const action of actions) {
       if (action.type === 'send') this.#send(action.payload);
       else if (action.type === 'save') this.#saveSession();
+      else if (action.type === 'guilds') this.#background(this.#cleanup(action.ids));
+      else if (action.type === 'dispatch' && action.event === 'GUILD_DELETE') this.#guildDeleted(action.d);
       else if (action.type === 'dispatch') this.#dispatch(action.d);
       else if (action.type === 'reconnect') {
         this.#reconnect(reason, action.resume);
@@ -298,6 +302,28 @@ export class GatewayDO extends DurableObject {
     this.env.ROOM.getByName(roomName(record.guildId, record.channelId))
       .chatMessage(record)
       .catch((err) => console.error('[gateway] forwarding a message to its room failed', err));
+  }
+
+  /**
+   * After a READY: remove the data of this shard's servers that the READY list no longer has. The
+   * servers of the registered channels let cleanupGuilds tell a faulty list from a real one.
+   */
+  async #cleanup(presentIds) {
+    const registeredGuildIds = [...new Set([...this.channels].map((name) => name.split(':')[0]))];
+    const { removed, skipped } = await cleanupGuilds(this.env, {
+      shard: this.shard ?? 0,
+      shardCount: Number(this.env.GATEWAY_SHARDS),
+      presentIds,
+      registeredGuildIds,
+    });
+    this.#log('cleanup', { removed: removed.length, skipped });
+  }
+
+  // The bot left a server, or the server is only unavailable for a while (an outage): only the
+  // first deletes its data. Not a chat message, so the message counts leave it out.
+  #guildDeleted(d) {
+    if (d?.unavailable === true || typeof d?.id !== 'string') return;
+    this.#background(removeGuild(this.env, d.id));
   }
 
   // The next alarm is the earlier of the next heartbeat and the next periodic check.

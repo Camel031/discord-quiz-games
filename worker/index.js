@@ -1,4 +1,5 @@
 import { handleInteraction } from './interactions.js';
+import { purgeExpired } from './privacy.js';
 import { closeRoom, findOpenRoom, openRoom, roomName } from './registry.js';
 
 export { RoomDO } from './room.js';
@@ -154,5 +155,12 @@ async function route(request, env, ctx) {
 export default {
   async fetch(request, env, ctx) {
     return withFrameHeaders(await route(request, env, ctx));
+  },
+
+  // The daily Cron Trigger (triggers.crons in wrangler.jsonc).
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+      purgeExpired(env.DB, Date.now()).catch((err) => console.error(`daily purge failed: ${err?.message ?? err}`)),
+    );
   },
 };

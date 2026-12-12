@@ -138,6 +138,29 @@ test('READY records session id and resume url, saves, and resets failures', () =
   assert.equal(input.sessionId, null);
 });
 
+const readyPayload = (extra = {}) => ({
+  op: 0, s: 1, t: 'READY', d: { session_id: 'S', resume_gateway_url: 'wss://resume.discord.gg', ...extra },
+});
+
+test('READY lists the guild ids', () => {
+  const guilds = [{ id: '1', unavailable: true }, { id: '2', unavailable: true }];
+  const { actions } = handlePayload(live(), readyPayload({ guilds }), ctx);
+  assert.deepEqual(actions.find((a) => a.type === 'guilds'), { type: 'guilds', ids: ['1', '2'] });
+  assert.ok(actions.some((a) => a.type === 'save'));
+});
+
+test('READY without guilds has no guilds action', () => {
+  const { actions } = handlePayload(live(), readyPayload(), ctx);
+  assert.equal(actions.some((a) => a.type === 'guilds'), false);
+});
+
+test('GUILD_DELETE is dispatched', () => {
+  const d = { id: '1' };
+  const { session, actions } = handlePayload(live(), { op: 0, s: 4, t: 'GUILD_DELETE', d }, ctx);
+  assert.equal(session.seq, 4);
+  assert.deepEqual(actions, [{ type: 'dispatch', event: 'GUILD_DELETE', d }]);
+});
+
 test('RESUMED resets failures', () => {
   const input = live({ failures: 4, sessionId: 'S', seq: 9 });
   const { session, actions } = handlePayload(input, { op: 0, s: 10, t: 'RESUMED', d: {} }, ctx);

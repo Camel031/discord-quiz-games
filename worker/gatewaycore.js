@@ -66,10 +66,12 @@ export function handlePayload(session, payload, { now, token, shard, shardCount,
           ...next, sessionId: payload.d.session_id, resumeUrl: payload.d.resume_gateway_url, failures: 0, invalidStreak: 0,
         };
         actions.push({ type: 'save' });
+        // Every server of this shard; the caller deletes the data of servers that are gone.
+        if (Array.isArray(payload.d.guilds)) actions.push({ type: 'guilds', ids: payload.d.guilds.map((g) => g.id) });
       } else if (payload.t === 'RESUMED') {
         next = { ...next, failures: 0 };
-      } else if (payload.t === 'MESSAGE_CREATE') {
-        actions.push({ type: 'dispatch', event: 'MESSAGE_CREATE', d: payload.d });
+      } else if (payload.t === 'MESSAGE_CREATE' || payload.t === 'GUILD_DELETE') {
+        actions.push({ type: 'dispatch', event: payload.t, d: payload.d });
       }
       return { session: next, actions };
     }

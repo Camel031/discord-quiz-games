@@ -59,5 +59,10 @@ export const COMMANDS = [
       },
     ],
   },
+  {
+    name: 'profile',
+    description: 'Manage your quiz data',
+    options: [{ type: SUBCOMMAND, name: 'delete', description: 'Delete your quiz scores in every server' }],
+  },
   { name: 'help', description: 'Show the quiz commands' },
 ];

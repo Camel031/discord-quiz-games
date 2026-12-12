@@ -4,6 +4,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { GATEWAY_URL, INTENTS, nextUtcDayAt, utcDay } from '../../worker/gatewaycore.js';
 import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
+import { applyScoreBatch } from '../../worker/scores.js';
 import { applySchema } from './helpers.js';
 
 const WAIT_MS = 3000;
@@ -66,8 +67,8 @@ const beatIsDue = (stub) =>
     instance.session = { ...instance.session, nextBeatAt: 0 };
   });
 
-async function waitFor(check) {
-  const deadline = Date.now() + WAIT_MS;
+async function waitFor(check, waitMs = WAIT_MS) {
+  const deadline = Date.now() + waitMs;
   for (;;) {
     const value = await check();
     if (value) return value;
@@ -465,4 +466,71 @@ describe('room to gateway wiring', () => {
     expect(error?.message).toMatch(/gateway down/);
     expect((await stub.info()).open).toBe(false);
   });
+});
+
+describe('guild removal', () => {
+  const scoreCount = (guildId) => env.DB.prepare('SELECT COUNT(*) AS n FROM scores WHERE guild_id = ?').bind(guildId).first('n');
+  const seedScore = (guildId) =>
+    applyScoreBatch(env.DB, {
+      roomCode: `gateway-seed-${guildId}`,
+      guildId,
+      seq: 1,
+      games: { universities: { u1: { name: 'alice', points: 1, correct: 1, attempts: 1, repeats: 0 } } },
+      now: Date.now(),
+    });
+
+  /** A connected gateway that got Hello; with jitter 0.5 its Hello alarm stays 15 s out. */
+  async function connectedGateway(name, guildId, channelId) {
+    const stub = env.GATEWAY.getByName(name);
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.random = () => 0.5;
+    });
+    await stub.register(guildId, channelId);
+    await hello(stub, sockets[0]);
+    return { stub, socket: sockets[0] };
+  }
+
+  it('a guild delete removes the guild', async () => {
+    const removed = '1000000000000000040';
+    const outage = '1000000000000000041';
+    await seedScore(removed);
+    await seedScore(outage);
+    const { stub, socket } = await connectedGateway('gateway:test-guild-delete', '1000000000000000042', '2000000000000000040');
+    await ready(stub, socket);
+    // The outage goes first: a removal it started would be over by the time the second one is.
+    await receive(stub, socket, { op: 0, t: 'GUILD_DELETE', s: 2, d: { id: outage, unavailable: true } });
+    await receive(stub, socket, { op: 0, t: 'GUILD_DELETE', s: 3, d: { id: removed } });
+    await waitFor(async () => (await scoreCount(removed)) === 0);
+    expect(await scoreCount(outage)).toBe(1);
+    // Guild events are not chat messages, so the message counts leave them out.
+    expect(await stub.status()).toMatchObject({ received: 0, forwarded: 0, dropped: 0 });
+  });
+
+  // Last in this file: with one shard the cleanup removes every server of this file it is not told about.
+  it('READY triggers the cleanup', async () => {
+    const guildId = '1000000000000000043';
+    const gone = '1000000000000000044';
+    await seedScore(gone);
+    const { stub, socket } = await connectedGateway('gateway:test-ready-cleanup', guildId, '2000000000000000041');
+    const logs = vi.spyOn(console, 'log');
+    try {
+      await receive(stub, socket, {
+        op: 0,
+        t: 'READY',
+        s: 1,
+        d: { session_id: 'sess-1', resume_gateway_url: 'wss://resume.example', guilds: [{ id: guildId, unavailable: true }] },
+      });
+      const line = await waitFor(
+        () => logs.mock.calls.map(([text]) => String(text)).find((text) => text.includes('"event":"cleanup"')),
+        10_000,
+      );
+      const logged = JSON.parse(line);
+      expect(logged).toMatchObject({ gateway: 0, event: 'cleanup', skipped: null });
+      expect(logged.removed).toBeGreaterThanOrEqual(1);
+    } finally {
+      logs.mockRestore();
+    }
+    expect(await scoreCount(gone)).toBe(0);
+  }, 20_000);
 });

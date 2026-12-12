@@ -21,5 +21,7 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "quiz-rooms", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
-  "vars": { "GATEWAY_SHARDS": "1" }
+  "vars": { "GATEWAY_SHARDS": "1" },
+  // Daily at 19:17 UTC (03:17 in Taiwan): the purge of old score flush markers.
+  "triggers": { "crons": ["17 19 * * *"] }
 }

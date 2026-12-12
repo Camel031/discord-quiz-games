@@ -22,6 +22,12 @@ export async function deleteGuildSettings(db, guildId) {
   await db.prepare('DELETE FROM guild_settings WHERE guild_id = ?').bind(guildId).run();
 }
 
+/** Every server that has settings. */
+export async function listSettingsGuildIds(db) {
+  const { results } = await db.prepare('SELECT guild_id FROM guild_settings').all();
+  return results.map((row) => row.guild_id);
+}
+
 const hasBit = (bits, flag) => (bits & flag) === flag;
 
 /** Whether a member may host: Manage Channels, Administrator, or the server's host role. */
