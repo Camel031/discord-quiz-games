@@ -1,6 +1,7 @@
 import { env } from 'cloudflare:workers';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import worker from '../../worker/index.js';
+import { clientKey } from '../../worker/clientkey.js';
 import { devRecorder } from '../../worker/discord.js';
 import { roomName } from '../../worker/registry.js';
 import { applySchema } from './helpers.js';
@@ -61,6 +62,28 @@ describe('worker routes', () => {
     ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
     expect((await snapshot).type).toBe('snapshot');
     ws.close(1000, 'done');
+  });
+
+  it('the worker passes the client key', async () => {
+    const { code } = await devRoom({ guildId: 'g-client', channelId: 'c-client' });
+    const stub = env.ROOM.getByName(roomName('g-client', 'c-client'));
+    const upgrade = async (headers) => {
+      const res = await call(`/ws/${code}`, { headers: { Upgrade: 'websocket', Origin: ORIGIN, ...headers } });
+      expect(res.status).toBe(101);
+      res.webSocket.accept();
+    };
+    const address = { 'CF-Connecting-IP': '203.0.113.9' };
+    const key = await clientKey(new Request(ORIGIN, { headers: address }));
+    expect(key).toMatch(/^[0-9a-f]{16}$/);
+
+    await upgrade(address);
+    expect(await stub.connectionCounts()).toEqual({ [key]: 1 });
+    // A browser cannot choose its key, with or without an address to count it under.
+    await upgrade({ ...address, 'X-Quiz-Client': 'f'.repeat(16) });
+    expect(await stub.connectionCounts()).toEqual({ [key]: 2 });
+    await upgrade({ 'X-Quiz-Client': 'f'.repeat(16) });
+    expect(await stub.connectionCounts()).toEqual({ [key]: 2, '': 1 });
+    await stub.end('host');
   });
 
   it('a socket to a room that is gone is closed with 4004, so the page stops retrying', async () => {

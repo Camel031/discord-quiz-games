@@ -1,9 +1,11 @@
+import { CLIENT_HEADER, clientKey } from './clientkey.js';
 import { handleInteraction } from './interactions.js';
 import { purgeExpired } from './privacy.js';
 import { closeRoom, findOpenRoom, openRoom, roomName } from './registry.js';
 
 export { RoomDO } from './room.js';
 export { GatewayDO } from './gateway.js';
+export { ConnectionsDO } from './connections.js';
 
 // Keep in step with run_worker_first in wrangler.jsonc.
 const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
@@ -60,6 +62,15 @@ async function roomPage(request, env, code) {
   return res;
 }
 
+// The request for a Room DO, with the client key this Worker computed in place of any the browser sent.
+async function withClientKey(request) {
+  const headers = new Headers(request.headers);
+  const key = await clientKey(request);
+  if (key === null) headers.delete(CLIENT_HEADER);
+  else headers.set(CLIENT_HEADER, key);
+  return new Request(request, { headers });
+}
+
 async function roomSocket(request, env, code) {
   if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
     return new Response('Expected a WebSocket upgrade', { status: 426 });
@@ -69,7 +80,7 @@ async function roomSocket(request, env, code) {
   }
   if (!CODE_RE.test(code)) return notFound();
   const room = await findOpenRoom(env.DB, code);
-  if (room) return roomStub(env, room).fetch(request);
+  if (room) return roomStub(env, room).fetch(await withClientKey(request));
   // A page that missed the ended message would only see an HTTP error as close 1006 and keep
   // retrying; close 4004, as the Room DO does, tells it the room is gone for good.
   const pair = new WebSocketPair();

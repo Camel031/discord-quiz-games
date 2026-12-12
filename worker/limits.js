@@ -35,3 +35,16 @@ export const IDENTIFY_BACKOFF_MS = [0, 15_000, 60_000, 300_000, 900_000];
 export const SCORE_FLUSH_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // Ended rooms erased per server removal run; the rest wait for a later READY cleanup.
 export const ROOM_ERASE_BATCH = 100;
+// Open WebSockets of the whole site, and of one network (an IPv4 address or an IPv6 /64) over
+// every room (owner decision Q7).
+export const MAX_CONNECTIONS_TOTAL = 3000;
+export const MAX_CONNECTIONS_PER_IP = 30;
+export const CONNECTS_PER_IP_PER_MINUTE = 30;
+// A connection that has not said hello by then is closed.
+export const HELLO_TIMEOUT_MS = 10_000;
+// Messages one connection may send per window. The browser's automatic pings do not count: the
+// runtime answers them without waking the room.
+export const CLIENT_MESSAGE_LIMIT = 20;
+export const CLIENT_MESSAGE_WINDOW_MS = 10_000;
+// How often the connection counter asks the rooms for their real numbers.
+export const CONNECTION_SYNC_MS = 5 * 60 * 1000;

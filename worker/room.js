@@ -1,10 +1,14 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createLocalRoom } from '../games/shared/localroom.js';
 import { handleChat } from './chat.js';
+import { CLIENT_HEADER } from './clientkey.js';
 import { devRecorder, getDiscord } from './discord.js';
 import { GAMES, GAME_KEYS, gameByKey } from './games.js';
 import { shardOf } from './gatewaycore.js';
 import {
+  CLIENT_MESSAGE_LIMIT,
+  CLIENT_MESSAGE_WINDOW_MS,
+  HELLO_TIMEOUT_MS,
   HOST_COMMANDS_PER_SECOND,
   IDLE_MS,
   LIFETIME_MS,
@@ -19,7 +23,7 @@ import {
 import { parseClientMessage, snapshotMessage } from './protocol.js';
 import { createWindowLimiter } from './ratelimit.js';
 import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady } from './reactions.js';
-import { closeRoom, findOpenRoom, hashSecret, newHostSecret } from './registry.js';
+import { closeRoom, findOpenRoom, hashSecret, newHostSecret, roomName } from './registry.js';
 import { loadRoom, saveRoom } from './roomstore.js';
 import {
   batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
@@ -38,6 +42,7 @@ const SUMMARY_TOP = 10;
 const ROOM_FULL = 4001;
 const BAD_HOST = 4003;
 const ROOM_GONE = 4004;
+const TOO_MANY = 4029;
 const POLICY = 1008;
 
 // Every stored part of an open room; summary exists only once it has ended.
@@ -80,13 +85,16 @@ const sendJson = (ws, message) => sendText(ws, JSON.stringify(message));
 /**
  * One public room, named roomName(guildId, channelId). It wraps a LocalRoom, talks to browsers
  * over hibernatable WebSockets and keeps everything in ctx.storage.kv, so an evicted object
- * comes back as the same room. Only the rate limiters live in memory alone.
+ * comes back as the same room. Only the rate limiters and the released connection ids live in
+ * memory alone.
  */
 export class RoomDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.chatLimiter = createWindowLimiter({ limit: PLAYER_MESSAGE_LIMIT, windowMs: PLAYER_MESSAGE_WINDOW_MS });
     this.hostLimiter = createWindowLimiter({ limit: HOST_COMMANDS_PER_SECOND, windowMs: 1000 });
+    this.messageLimiter = createWindowLimiter({ limit: CLIENT_MESSAGE_LIMIT, windowMs: CLIENT_MESSAGE_WINDOW_MS });
+    this.released = new Set(); // ids of the connections the counter no longer counts
     this.ending = null; // the end() in progress, if any
     this.scoreWrite = null; // the score write in progress, if any; it resolves to its error or null
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
@@ -164,6 +172,19 @@ export class RoomDO extends DurableObject {
     return this.ctx.getWebSockets().filter((ws) => roles.includes(ws.deserializeAttachment()?.role));
   }
 
+  // A closed socket stays in getWebSockets() until the browser answers, which it may never do.
+  #openSockets() {
+    return this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.OPEN);
+  }
+
+  // When each connection that has not said hello yet is closed, as [socket, time].
+  #helloDeadlines() {
+    return this.#openSockets()
+      .map((ws) => [ws, ws.deserializeAttachment()])
+      .filter(([, attachment]) => attachment.role === 'pending')
+      .map(([ws, { at }]) => [ws, at + HELLO_TIMEOUT_MS]);
+  }
+
   #broadcast(message) {
     const text = JSON.stringify(message);
     for (const ws of this.#sockets(['viewer', 'host'])) sendText(ws, text);
@@ -180,13 +201,14 @@ export class RoomDO extends DurableObject {
   }
 
   // The alarm wakes the room at the earliest of its lifetime end, its idle end, its next check,
-  // the next reaction and the next score write.
+  // the next reaction, the next score write and the next hello deadline.
   async #scheduleAlarm(now) {
     if (!this.#isOpen()) return;
     const times = [
       this.meta.createdAt + LIFETIME_MS,
       this.meta.lastActivityAt + IDLE_MS,
       this.#checkedAt() + RECONCILE_MS,
+      ...this.#helloDeadlines().map(([, at]) => at),
     ];
     if (this.reactions.items.length > 0) {
       // Look ahead on a copy: takeReady changes the queue it is given.
@@ -310,6 +332,26 @@ export class RoomDO extends DurableObject {
     if (typeof token !== 'string' || token.length === 0) return;
     const shard = shardOf(guildId, Number(this.env.GATEWAY_SHARDS));
     await this.env.GATEWAY.getByName(`gateway:${shard}`)[method](...args);
+  }
+
+  // Call the site's connection counter about this room. Its limits are soft: a failure is logged,
+  // returns undefined and stops nobody, and the counter's next sync puts the numbers right.
+  async #counterCall(method, ...args) {
+    try {
+      const name = roomName(this.meta.guildId, this.meta.channelId);
+      return await this.env.CONNECTIONS.getByName('connections')[method](name, ...args);
+    } catch (err) {
+      console.error(`[room] connection counter ${method} failed`, err.message);
+      return undefined;
+    }
+  }
+
+  // Tell the counter that an accepted connection is gone, once. An ended room was dropped as a whole.
+  async #release(ws) {
+    const { id, key } = ws.deserializeAttachment();
+    if (!this.#isOpen() || this.released.has(id)) return;
+    this.released.add(id);
+    await this.#counterCall('release', key);
   }
 
   /**
@@ -497,7 +539,11 @@ export class RoomDO extends DurableObject {
     this.reactions = null;
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary, scores: this.scores });
     this.#broadcast({ type: 'ended', summary });
-    for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
+    for (const ws of this.ctx.getWebSockets()) {
+      this.released.add(ws.deserializeAttachment().id);
+      closeSocket(ws, ROOM_GONE, 'room ended');
+    }
+    await this.#counterCall('dropRoom');
     const discord = getDiscord(this.env);
     for (const text of roomSummaryMessages(summary)) await discord.postMessage(this.meta.channelId, text);
   }
@@ -516,6 +562,16 @@ export class RoomDO extends DurableObject {
       ending: this.#isHalfEnded(),
       found,
     };
+  }
+
+  /** Open connections per client key ('' for those without one), for the connection counter's sync. */
+  connectionCounts() {
+    const counts = {};
+    for (const ws of this.#openSockets()) {
+      const key = ws.deserializeAttachment().key ?? '';
+      counts[key] = (counts[key] ?? 0) + 1;
+    }
+    return counts;
   }
 
   canShowImage(code, gameKey, id) {
@@ -541,6 +597,7 @@ export class RoomDO extends DurableObject {
     } else if (now >= this.meta.lastActivityAt + IDLE_MS) {
       await this.end('idle');
     } else {
+      for (const [ws, at] of this.#helloDeadlines()) if (now >= at) closeSocket(ws, POLICY, 'hello timeout');
       // Reactions first: a slow D1 write must not hold them back.
       await this.#flushReactions(now);
       if (now >= this.#checkedAt() + RECONCILE_MS) {
@@ -554,28 +611,54 @@ export class RoomDO extends DurableObject {
     }
   }
 
+  // Why a new connection cannot join right now, as a close code and reason, or null.
+  #refusal() {
+    if (!this.#isOpen()) return [ROOM_GONE, 'room is not open'];
+    if (this.#openSockets().length >= MAX_VIEWERS_PER_ROOM) return [ROOM_FULL, 'room is full'];
+    return null;
+  }
+
+  // Ask the counter as well; null means the connection is counted and can be accepted.
+  async #admit(key) {
+    const refusal = this.#refusal();
+    if (refusal !== null) return refusal;
+    const verdict = await this.#counterCall('admit', key);
+    if (verdict === 'site') return [ROOM_FULL, 'service is full'];
+    if (verdict === 'ip') return [TOO_MANY, 'too many connections'];
+    // The room may have ended or filled up in the meantime.
+    const late = this.#refusal();
+    if (late !== null && verdict === 'ok') await this.#counterCall('release', key);
+    return late;
+  }
+
   async fetch(request) {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected a WebSocket upgrade', { status: 426 });
     }
+    const key = request.headers.get(CLIENT_HEADER);
+    const refusal = await this.#admit(key);
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    if (!this.#isOpen() || this.ctx.getWebSockets().length >= MAX_VIEWERS_PER_ROOM) {
+    if (refusal !== null) {
       server.accept();
-      if (this.#isOpen()) closeSocket(server, ROOM_FULL, 'room is full');
-      else closeSocket(server, ROOM_GONE, 'room is not open');
+      closeSocket(server, ...refusal);
     } else {
+      const now = Date.now();
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ role: 'pending' });
+      server.serializeAttachment({ role: 'pending', key, at: now, id: crypto.randomUUID() });
+      await this.#scheduleAlarm(now);
     }
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws, message) {
+    // A browser that does not answer its close frame can still send; those messages are dropped.
+    if (ws.readyState !== WebSocket.OPEN) return undefined;
+    const attachment = ws.deserializeAttachment();
+    if (!this.messageLimiter.allow(attachment.id, Date.now())) return closeSocket(ws, POLICY, 'too many messages');
     const msg = parseClientMessage(message);
     if (msg === null) return closeSocket(ws, POLICY, 'bad message');
     if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
-    const attachment = ws.deserializeAttachment() ?? { role: 'pending' };
     if (attachment.role === 'pending') {
       if (msg.type !== 'hello') return closeSocket(ws, POLICY, 'hello first');
       return this.#hello(ws, msg);
@@ -586,13 +669,15 @@ export class RoomDO extends DurableObject {
     return closeSocket(ws, POLICY, 'hello was already sent');
   }
 
-  webSocketClose(ws) {
+  async webSocketClose(ws) {
     // Answer the browser's close frame; this runtime does not do it by itself.
     if (ws.readyState !== WebSocket.CLOSED) closeSocket(ws, 1000, 'closed');
+    await this.#release(ws);
   }
 
-  webSocketError(ws, error) {
+  async webSocketError(ws, error) {
     console.error('[room] socket error', error);
+    await this.#release(ws);
   }
 
   async #hello(ws, msg) {
@@ -601,7 +686,7 @@ export class RoomDO extends DurableObject {
       return closeSocket(ws, BAD_HOST, 'bad host token');
     }
     if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
-    ws.serializeAttachment({ role: msg.role, resyncAt: 0 });
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), role: msg.role, resyncAt: 0 });
     return sendJson(ws, snapshotMessage(this.room, this.meta, Date.now()));
   }
 
