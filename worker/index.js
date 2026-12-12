@@ -9,6 +9,7 @@ export { GatewayDO } from './gateway.js';
 const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
 
 const CODE_RE = /^[a-z0-9]{10}$/;
+const OBJECT_ID_RE = /^[0-9a-f]{64}$/;
 const ROOM_GONE = 4004; // WebSocket close code: the room ended or does not exist
 const ROOM_PAGE = /^\/r\/([^/]+)$/;
 const ROOM_SOCKET = /^\/ws\/([^/]+)$/;
@@ -81,8 +82,15 @@ async function roomSocket(request, env, code) {
 async function festivalImage(request, env, id) {
   const url = new URL(request.url);
   const code = url.searchParams.get('room') ?? '';
-  const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
-  if (!room || !(await roomStub(env, room).canShowImage('festivals', id))) return notFound();
+  const objectId = url.searchParams.get('r') ?? '';
+  if (!CODE_RE.test(code) || !OBJECT_ID_RE.test(objectId)) return notFound();
+  let stub;
+  try {
+    stub = env.ROOM.get(env.ROOM.idFromString(objectId));
+  } catch {
+    return notFound(); // not an ID of this namespace
+  }
+  if (!(await stub.canShowImage(code, 'festivals', id))) return notFound();
   const image = await env.ASSETS.fetch(new URL(url.pathname, url));
   if (!image.ok) return notFound();
   const res = new Response(image.body, image);

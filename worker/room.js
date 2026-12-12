@@ -104,9 +104,13 @@ export class RoomDO extends DurableObject {
     this.scores = record?.scores ?? newScoreBuffer();
     this.summary = record?.summary ?? null;
     this.room = null; // non-null exactly while the room is open
+    this.visibleImages = new Set(); // festival item IDs whose image may be served
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
       this.room = this.#buildRoom(record.room.current);
       this.room.restore(record.room);
+      const { found, revealed, missed } = this.room.exportState().games.festivals;
+      for (const [id] of found) this.visibleImages.add(id);
+      if (revealed) for (const item of missed) this.visibleImages.add(item.id);
     }
   }
 
@@ -124,13 +128,19 @@ export class RoomDO extends DurableObject {
     return room;
   }
 
-  // Band images are served by the worker only after it asks this room (canShowImage).
+  // Band images are served by the worker only after it asks this room (canShowImage); the room
+  // object id in the URL lets the worker reach this room without a D1 lookup.
   #revealItem(key, item) {
     if (key !== 'festivals' || !item.image) return item;
-    return { ...item, image: `img/${item.id}.webp?room=${this.meta.code}` };
+    return { ...item, image: `img/${item.id}.webp?room=${this.meta.code}&r=${this.ctx.id.toString()}` };
   }
 
   #onRoomEvent(event) {
+    if (event.game === 'festivals') {
+      if (event.kind === 'found') this.visibleImages.add(event.entry.item.id);
+      else if (event.kind === 'reveal') for (const item of event.missed) this.visibleImages.add(item.id);
+      else if (event.kind === 'reset') this.visibleImages.clear();
+    }
     if (event.kind === 'reset') this.announced = this.announced.filter((key) => key !== event.game);
     this.#broadcast(event);
   }
@@ -352,6 +362,7 @@ export class RoomDO extends DurableObject {
     this.reactions = newReactionQueue(now);
     this.scores = newScoreBuffer();
     this.summary = null;
+    this.visibleImages = new Set();
     this.room = this.#buildRoom(current);
     this.#save(OPEN_PARTS);
     await this.#scheduleAlarm(now);
@@ -479,6 +490,7 @@ export class RoomDO extends DurableObject {
     this.meta = { ...this.meta, endingAt: Date.now(), endReason: reason };
     this.summary = summary;
     this.room = null;
+    this.visibleImages = new Set();
     this.tally = {};
     this.recent = [];
     this.announced = [];
@@ -506,10 +518,8 @@ export class RoomDO extends DurableObject {
     };
   }
 
-  canShowImage(gameKey, id) {
-    if (!this.#isOpen() || !gameByKey(gameKey)) return false;
-    const state = this.room.exportState().games[gameKey];
-    return state.found.some(([foundId]) => foundId === id) || (state.revealed && state.missed.some((item) => item.id === id));
+  canShowImage(code, gameKey, id) {
+    return this.#isOpen() && this.meta.code === code && gameKey === 'festivals' && this.visibleImages.has(id);
   }
 
   devDiscordLog() {

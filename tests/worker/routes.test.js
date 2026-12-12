@@ -80,25 +80,68 @@ describe('worker routes', () => {
 
   it('festival images need an unlocked item', async () => {
     const { code } = await devRoom({ guildId: 'g-img', channelId: 'c-img' });
-    const path = `/festivals/img/FE-A-002.webp?room=${code}`;
-    expect((await call(path)).status).toBe(404);
+    const stub = env.ROOM.getByName(roomName('g-img', 'c-img'));
+    const r = stub.id.toString();
+    const path = (id) => `/festivals/img/${id}.webp?room=${code}&r=${r}`;
+    expect((await call(path('FE-A-002'))).status).toBe(404);
 
     // The host switches to festivals, then someone names the band.
-    const stub = env.ROOM.getByName(roomName('g-img', 'c-img'));
     await stub.hostCommand({ action: 'switch', game: 'festivals' });
-    expect((await call(path)).status).toBe(404);
+    expect((await call(path('FE-A-002'))).status).toBe(404);
     const result = await devMessage(code, { name: 'Alice', content: '春天吶喊' });
     expect(result.statuses).toEqual(['correct']);
 
-    const res = await call(path);
+    // The page gets the URL from the snapshot.
+    const snapshot = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket' } });
+    const ws = snapshot.webSocket;
+    const first = new Promise((resolve) => ws.addEventListener('message', (e) => resolve(JSON.parse(e.data))));
+    ws.accept();
+    ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
+    const image = (await first).games.festivals.found[0].item.image;
+    ws.close(1000, 'done');
+    expect(image).toBe(`img/FE-A-002.webp?room=${code}&r=${r}`);
+
+    const res = await call(`/festivals/${image}`);
     expect(res.status).toBe(200);
     expect(res.headers.get('Content-Type')).toBe('image/webp');
     expect(res.headers.get('Cache-Control')).toBe('private, max-age=3600');
 
     expect((await call('/festivals/img/FE-A-002.webp')).status).toBe(404);
-    expect((await call(`/festivals/img/FE-A-003.webp?room=${code}`)).status).toBe(404);
-    expect((await call(`/festivals/img/bad%2Fid.webp?room=${code}`)).status).toBe(404);
-    expect((await call(`/festivals/img/FE-A-002.webp?room=zzzzzzzzzz`)).status).toBe(404);
+    expect((await call(`/festivals/img/FE-A-002.webp?room=${code}`)).status).toBe(404);
+    expect((await call(path('FE-A-003'))).status).toBe(404);
+    expect((await call(path('bad%2Fid'))).status).toBe(404);
+    expect((await call(`/festivals/img/FE-A-002.webp?room=zzzzzzzzzz&r=${r}`)).status).toBe(404);
+
+    await stub.end('host');
+  });
+
+  it('festival images do not touch D1', async () => {
+    const { code } = await devRoom({ guildId: 'g-img-d1', channelId: 'c-img-d1' });
+    const stub = env.ROOM.getByName(roomName('g-img-d1', 'c-img-d1'));
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await devMessage(code, { name: 'Alice', content: '春天吶喊' })).statuses).toEqual(['correct']);
+
+    const broken = new Proxy({}, { get: () => () => { throw new Error('D1 was used'); } });
+    const ctx = { waitUntil() {}, passThroughOnException() {} };
+    const url = `${ORIGIN}/festivals/img/FE-A-002.webp?room=${code}&r=${stub.id.toString()}`;
+    const res = await worker.fetch(new Request(url), { ...env, DB: broken }, ctx);
+    expect(res.status).toBe(200);
+    await stub.end('host');
+  });
+
+  it('a forged room object id gets 404', async () => {
+    const { code } = await devRoom({ guildId: 'g-img-forged', channelId: 'c-img-forged' });
+    const stub = env.ROOM.getByName(roomName('g-img-forged', 'c-img-forged'));
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await devMessage(code, { name: 'Alice', content: '春天吶喊' })).statuses).toEqual(['correct']);
+    const other = env.ROOM.getByName(roomName('g-img-other', 'c-img-other')).id.toString();
+
+    const forged = ['0'.repeat(64), 'zz', 'A'.repeat(64), '', `${stub.id.toString()}0`, other];
+    for (const r of forged) {
+      const res = await call(`/festivals/img/FE-A-002.webp?room=${code}&r=${r}`);
+      expect(res.status, `r=${r}`).toBe(404);
+    }
+    await stub.end('host');
   });
 
   it('dev routes exist only in dev mode', async () => {

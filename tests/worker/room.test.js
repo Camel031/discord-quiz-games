@@ -426,20 +426,67 @@ describe('room durable object', () => {
 
   it('festival images unlock with the item', async () => {
     const { stub, code, chat } = await openTestRoom('festival-images');
-    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(false);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(false);
     await stub.hostCommand({ action: 'switch', game: 'festivals' });
-    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(false);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(false);
     expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
-    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(true);
-    expect(await stub.canShowImage('festivals', 'FE-A-003')).toBe(false);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(true);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(false);
+    expect(await stub.canShowImage(code, 'universities', 'FE-A-002')).toBe(false);
 
     const viewer = await connect(stub);
     const snapshot = await hello(viewer, 'viewer');
-    expect(snapshot.games.festivals.found[0].item.image).toBe(`img/FE-A-002.webp?room=${code}`);
+    expect(snapshot.games.festivals.found[0].item.image).toBe(`img/FE-A-002.webp?room=${code}&r=${stub.id.toString()}`);
     expect(snapshot.games.universities.found).toEqual([]);
 
+    await stub.end('host');
+  });
+
+  it('image urls carry the room object id', async () => {
+    const { stub, chat } = await openTestRoom('festival-image-url');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    const viewer = await connect(stub);
+    const snapshot = await hello(viewer, 'viewer');
+    expect(snapshot.games.festivals.found[0].item.image).toMatch(/^img\/FE-[\w-]+\.webp\?room=[a-z0-9]{10}&r=[0-9a-f]{64}$/);
+    await stub.end('host');
+  });
+
+  it('a reset hides the images again and a reveal shows the missed ones', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-image-reset');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(true);
+
+    await stub.hostCommand({ action: 'restart' });
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(false);
+
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(false);
     await stub.hostCommand({ action: 'reveal' });
-    expect(await stub.canShowImage('festivals', 'FE-A-003')).toBe(true);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(true);
+    await stub.end('host');
+  });
+
+  it('visible images survive eviction', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-image-evict');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    await evictDurableObject(stub);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(true);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(false);
+
+    await stub.hostCommand({ action: 'reveal' });
+    await evictDurableObject(stub);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(true);
+    await stub.end('host');
+  });
+
+  it('the wrong room code shows nothing', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-image-code');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    expect(await stub.canShowImage(code === 'aaaaaaaaaa' ? 'bbbbbbbbbb' : 'aaaaaaaaaa', 'festivals', 'FE-A-002')).toBe(false);
+    await stub.end('host');
   });
 
   it('idle rooms end', async () => {
