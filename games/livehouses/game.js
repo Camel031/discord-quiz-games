@@ -1,6 +1,7 @@
 import { FEED_SIZE, LOCAL_PLAYER } from '../shared/localroom.js';
 import { runStandalone } from '../shared/standalone.js';
 import { norm } from '../shared/norm.js';
+import { loadErrorText } from '../shared/publicmode.js';
 
 // The page only shows the game. A local room (the shell's, or this page's own when it is opened
 // outside the shell) matches the answers and keeps the state; the page draws its snapshot and
@@ -1030,7 +1031,7 @@ import { norm } from '../shared/norm.js';
   function showLoadError(err) {
     if (err === shownFailure) return;
     console.error('[game] failed to load', err);
-    showLoadProblem(err, `載入失敗：${err.message}。請確認 bot 正在執行，並透過 http://127.0.0.1:8766/ 開啟這個頁面。`, true);
+    showLoadProblem(err, loadErrorText(err), true);
   }
 
   async function init() {

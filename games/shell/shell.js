@@ -1,4 +1,5 @@
 import { createLocalRoom } from '../shared/localroom.js';
+import { PUBLIC_LOAD_ERROR, PUBLIC_PATH } from '../shared/publicmode.js';
 import { createRemoteRoom } from '../shared/remoteroom.js';
 import { forgetHostSecret, takeHostSecret } from './hostsecret.js';
 
@@ -13,10 +14,7 @@ import { forgetHostSecret, takeHostSecret } from './hostsecret.js';
   'use strict';
 
   const REGISTRY_URL = '/shell/games.json';
-  const PUBLIC_PATH = /^\/r\/([a-z0-9]{10})\/?$/;
   const VIEWER_TAB_TITLE = '由主持人切換';
-  // Public mode: viewers cannot start a bot, so they only get told to come back later.
-  const PUBLIC_LOAD_ERROR = '載入失敗，請稍後重新整理頁面。';
   const publicMatch = PUBLIC_PATH.exec(location.pathname);
 
   const tabsEl = document.getElementById('tabs');
@@ -528,6 +526,7 @@ import { forgetHostSecret, takeHostSecret } from './hostsecret.js';
   }
 
   if (remote) {
+    document.getElementById('publicFooter').hidden = false;
     remote.onEnded(showRoomOver);
     remote.onStatus((text, kind) => {
       // The room refused the secret (4003) and the page went on as a viewer: a reload must not try it again.

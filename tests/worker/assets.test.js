@@ -42,3 +42,19 @@ test('worker-first paths are not static files', async () => {
   expect((await get('/r/abcdefghij')).status).toBe(404);
   expect((await get('/dev/rooms')).status).toBe(404);
 });
+
+test('the policy pages are served with the frame headers', async () => {
+  for (const page of ['privacy', 'terms', 'credits']) {
+    const res = await get(`/about/${page}.html`);
+    expect(res.status).toBe(200);
+    expectFrameHeaders(res);
+    expect(await res.text()).toContain('<html lang="zh-Hant">');
+  }
+});
+
+test('shell has the public footer links', async () => {
+  const res = await get('/shell/');
+  expect(res.status).toBe(200);
+  const html = await res.text();
+  for (const page of ['privacy', 'terms', 'credits']) expect(html).toContain(`href="/about/${page}.html"`);
+});
