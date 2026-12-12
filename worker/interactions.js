@@ -8,6 +8,7 @@ import { ORPHAN_GRACE_MS } from './limits.js';
 import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
 import { NEED_MANAGE_SERVER, canReset, rankCommand, resetCommand } from './scorecommands.js';
 import { verifyDiscordRequest } from './verify.js';
+import { visibleRooms } from './visibility.js';
 
 const PONG = 1;
 const MESSAGE = 4;
@@ -126,14 +127,17 @@ async function roomCommand({ env, discord, interaction, origin, name, hostUserId
   if (name === 'rooms') {
     const rooms = await listOpenRooms(env.DB, guildId);
     if (rooms.length === 0) return edit('No rooms are running in this server.');
+    const { visible, hidden } = await visibleRooms({ discord, interaction, rooms });
     const lines = await Promise.all(
-      rooms.map(async (room) => {
+      visible.map(async (room) => {
         const info = await roomStub(env, room.guildId, room.channelId).info();
         const title = gameByKey(info.current)?.title ?? 'ended';
         return `<#${room.channelId}>: ${title}, ${info.viewers} watching, ${viewerUrl(origin, room.code)}`;
       }),
     );
-    return edit(['Rooms in this server:', ...lines].join('\n'));
+    const head = visible.length === 0 ? 'No rooms you can see are running in this server.' : 'Rooms in this server:';
+    const tail = hidden > 0 ? [`(+${hidden} more in channels you cannot see)`] : [];
+    return edit([head, ...lines, ...tail].join('\n'));
   }
 
   if (await isUserBlocked(env.DB, hostUserId)) return edit(USER_BLOCKED);

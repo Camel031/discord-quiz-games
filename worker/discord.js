@@ -71,22 +71,35 @@ export function createDiscordClient({ token, appId, fetchImpl = fetch }) {
     followUp: (interactionToken, body) =>
       request('POST', `/webhooks/${appId}/${interactionToken}`, withMentions(body)),
     getGatewayBot: () => request('GET', '/gateway/bot'),
+    getGuild: (guildId) => request('GET', `/guilds/${guildId}`),
+    getChannel: (channelId) => request('GET', `/channels/${channelId}`),
+    getThreadMember: (channelId, userId) => request('GET', `/channels/${channelId}/thread-members/${userId}`),
   };
 }
 
-const METHODS = ['addReaction', 'postMessage', 'editOriginal', 'followUp', 'getGatewayBot'];
+const METHODS = [
+  'addReaction', 'postMessage', 'editOriginal', 'followUp', 'getGatewayBot',
+  'getGuild', 'getChannel', 'getThreadMember',
+];
 
 export function createRecorder() {
+  const handlers = new Map();
   const recorder = {
     calls: [],
+    // Later calls of `method` answer with `await handler(...args)` until clear().
+    respondWith(method, handler) {
+      handlers.set(method, handler);
+    },
     clear() {
       recorder.calls.length = 0;
+      handlers.clear();
     },
   };
   for (const method of METHODS) {
     recorder[method] = async (...args) => {
       recorder.calls.push({ method, args });
-      return { ok: true, data: {} };
+      const handler = handlers.get(method);
+      return handler ? await handler(...args) : { ok: true, data: {} };
     };
   }
   return recorder;

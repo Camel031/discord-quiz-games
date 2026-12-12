@@ -281,10 +281,96 @@ describe('interactions endpoint', () => {
     expect(edits()).toEqual(['No rooms are running in this server.']);
     await interact(command('start', { guildId, channelId: 'c-list-1' }));
     devRecorder.clear();
-    await interact(command('rooms', { guildId, channelId: 'c-x', permissions: '0' }));
+    // The caller is in the room's channel, so it is visible without any lookup.
+    await interact(command('rooms', { guildId, channelId: 'c-list-1', permissions: '0' }));
     const lines = edits()[0].split('\n');
     expect(lines[0]).toBe('Rooms in this server:');
     expect(lines[1]).toMatch(/^<#c-list-1>: .+, 0 watching, https:\/\/quiz\.example\/r\/[a-z0-9]{10}$/);
+    expect(lines).toHaveLength(2);
+    await interact(command('end', { guildId, channelId: 'c-list-1' }));
+  });
+
+  describe('rooms and channel visibility', () => {
+    const VIEW = 1024;
+    const GUILD = 'g-vis';
+    const guildData = { id: GUILD, owner_id: 'someone-else', roles: [{ id: GUILD, permissions: String(VIEW) }] };
+    const open = { id: 'c-open', type: 0, permission_overwrites: [] };
+    const secret = {
+      id: 'c-secret',
+      type: 0,
+      permission_overwrites: [{ id: GUILD, type: 0, allow: '0', deny: String(VIEW) }],
+    };
+    const channels = { 'c-open': open, 'c-secret': secret, 'c-open-2': { ...open, id: 'c-open-2' } };
+
+    async function openThree() {
+      for (const channelId of ['c-open', 'c-secret', 'c-open-2']) await interact(command('start', { guildId: GUILD, channelId }));
+      devRecorder.clear();
+    }
+    const endAll = async () => {
+      for (const channelId of ['c-open', 'c-secret', 'c-open-2']) await interact(command('end', { guildId: GUILD, channelId }));
+    };
+    const useRest = (getChannel) => {
+      devRecorder.respondWith('getGuild', async () => ({ ok: true, data: guildData }));
+      devRecorder.respondWith('getChannel', getChannel);
+    };
+    const found = () => async (cid) => (channels[cid] ? { ok: true, data: channels[cid] } : { ok: false, status: 404 });
+
+    it('rooms hides rooms in channels the caller cannot see', async () => {
+      await openThree();
+      try {
+        useRest(found());
+        await interact(command('rooms', { guildId: GUILD, channelId: 'c-elsewhere', permissions: '0', roles: [] }));
+        const lines = edits()[0].split('\n');
+        expect(lines).toHaveLength(4);
+        expect(lines[0]).toBe('Rooms in this server:');
+        expect(lines.slice(1, 3).every((l) => /^<#c-open(-2)?>:/.test(l))).toBe(true);
+        expect(lines[3]).toBe('(+1 more in channels you cannot see)');
+      } finally {
+        await endAll();
+      }
+    });
+
+    it('administrators see every room', async () => {
+      await openThree();
+      try {
+        useRest(found());
+        await interact(command('rooms', { guildId: GUILD, channelId: 'c-elsewhere', permissions: '8' }));
+        const lines = edits()[0].split('\n');
+        expect(lines).toHaveLength(4);
+        expect(lines.some((l) => l.includes('(+'))).toBe(false);
+        expect(calls('getGuild')).toHaveLength(0);
+      } finally {
+        await endAll();
+      }
+    });
+
+    it('a channel that cannot be checked is hidden', async () => {
+      await openThree();
+      try {
+        useRest(async (cid) => (cid === 'c-open-2' ? { ok: false, status: 403 } : found()(cid)));
+        await interact(command('rooms', { guildId: GUILD, channelId: 'c-elsewhere', permissions: '0' }));
+        const lines = edits()[0].split('\n');
+        expect(lines).toHaveLength(3);
+        expect(lines[1]).toMatch(/^<#c-open>:/);
+        expect(lines[2]).toBe('(+2 more in channels you cannot see)');
+      } finally {
+        await endAll();
+      }
+    });
+
+    it('rooms says so when none of the rooms can be seen', async () => {
+      await interact(command('start', { guildId: GUILD, channelId: 'c-secret' }));
+      devRecorder.clear();
+      try {
+        useRest(found());
+        await interact(command('rooms', { guildId: GUILD, channelId: 'c-elsewhere', permissions: '0' }));
+        expect(edits()).toEqual([
+          'No rooms you can see are running in this server.\n(+1 more in channels you cannot see)',
+        ]);
+      } finally {
+        await interact(command('end', { guildId: GUILD, channelId: 'c-secret' }));
+      }
+    });
   });
 
   it('help names the games', async () => {
