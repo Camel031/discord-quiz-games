@@ -125,6 +125,31 @@ export async function listRoomGuildIds(db) {
 }
 
 /**
+ * One page of every room record, open or ended, newest first: { rooms, next }. before and next are
+ * positions { createdAt, code } (null for the first page and after the last one). Rooms opened in
+ * the same millisecond are told apart by their code, so a page boundary between them skips none.
+ */
+export async function listRoomHistory(db, { before = null, limit }) {
+  const select = `SELECT ${COLUMNS}, ended_at FROM rooms`;
+  const order = 'ORDER BY created_at DESC, code DESC LIMIT ?';
+  // One row more than a page tells whether another page follows.
+  const statement = before === null
+    ? db.prepare(`${select} ${order}`).bind(limit + 1)
+    : db
+      .prepare(`${select} WHERE created_at < ? OR (created_at = ? AND code < ?) ${order}`)
+      .bind(before.createdAt, before.createdAt, before.code, limit + 1);
+  const { results } = await statement.all();
+  const rooms = results.slice(0, limit).map((row) => ({ ...toRoom(row), endedAt: row.ended_at }));
+  const last = rooms.at(-1);
+  return { rooms, next: results.length > limit ? { createdAt: last.createdAt, code: last.code } : null };
+}
+
+/** How many rooms, open or ended, were opened at or after since. */
+export async function countRoomsSince(db, since) {
+  return db.prepare('SELECT COUNT(*) AS n FROM rooms WHERE created_at >= ?').bind(since).first('n');
+}
+
+/**
  * Open a room for a channel. Returns { code }, { existing: code } when the channel
  * already has an open room, or { full: 'guild' | 'total' } when a limit is reached.
  */

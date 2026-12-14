@@ -48,3 +48,12 @@ export const CLIENT_MESSAGE_LIMIT = 20;
 export const CLIENT_MESSAGE_WINDOW_MS = 10_000;
 // How often the connection counter asks the rooms for their real numbers.
 export const CONNECTION_SYNC_MS = 5 * 60 * 1000;
+// The owner's admin page checks Cloudflare Access tokens with the team's public keys, kept this
+// long; a token whose key ID is not among them fetches the keys again at most once a minute
+// (Access rotates its signing key every 6 weeks).
+export const ACCESS_CERTS_CACHE_MS = 60 * 60 * 1000;
+export const ACCESS_CERTS_REFRESH_MIN_MS = 60_000;
+// Rooms per page of the admin page's room history.
+export const ADMIN_HISTORY_PAGE_SIZE = 50;
+// The longest reason, in characters, the owner can give for a block.
+export const ADMIN_REASON_MAX_CHARS = 200;

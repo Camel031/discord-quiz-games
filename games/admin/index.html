@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>管理頁｜Discord 猜謎遊戲</title>
+  <link rel="stylesheet" href="/admin/admin.css">
+  <!-- Fires when admin.js or a file it imports cannot be fetched; every section would otherwise stay on its loading text. -->
+  <script type="module" src="/admin/admin.js" onerror="console.error('[admin] admin.js or a file it imports failed to load'); for (const m of document.querySelectorAll('.section-message')) { m.textContent = '頁面程式載入失敗，請重新整理頁面。'; m.className = 'section-message message error'; }"></script>
+</head>
+<body>
+  <header class="bar"><h1>管理頁</h1></header>
+  <main>
+    <section id="rooms" class="panel" aria-labelledby="rooms-title">
+      <h2 id="rooms-title">開著的房間</h2>
+      <p class="section-alert message error" role="alert" hidden></p>
+      <div class="section-message message" role="status">載入中…</div>
+      <div class="section-body"></div>
+    </section>
+
+    <section id="blocklist" class="panel" aria-labelledby="blocklist-title">
+      <h2 id="blocklist-title">封鎖名單</h2>
+      <div class="forms">
+        <form id="block-guild" class="block-form" novalidate>
+          <h3>封鎖伺服器</h3>
+          <label for="guild-id">伺服器 ID</label>
+          <input id="guild-id" name="id" inputmode="numeric" autocomplete="off" spellcheck="false" aria-describedby="guild-id-error">
+          <p id="guild-id-error" class="field-error" hidden></p>
+          <label for="guild-reason">原因（選填）</label>
+          <input id="guild-reason" name="reason" autocomplete="off" aria-describedby="guild-reason-error">
+          <p id="guild-reason-error" class="field-error" hidden></p>
+          <label class="check"><input name="noStart" type="checkbox" checked> 也不能開場（不勾選時只是不列在大廳）</label>
+          <button type="submit">封鎖伺服器</button>
+        </form>
+        <form id="block-user" class="block-form" novalidate>
+          <h3>封鎖使用者</h3>
+          <label for="user-id">使用者 ID</label>
+          <input id="user-id" name="id" inputmode="numeric" autocomplete="off" spellcheck="false" aria-describedby="user-id-error">
+          <p id="user-id-error" class="field-error" hidden></p>
+          <label for="user-reason">原因（選填）</label>
+          <input id="user-reason" name="reason" autocomplete="off" aria-describedby="user-reason-error">
+          <p id="user-reason-error" class="field-error" hidden></p>
+          <p class="hint">被封鎖的使用者不能開場，也不能主持。</p>
+          <button type="submit">封鎖使用者</button>
+        </form>
+      </div>
+      <p class="section-alert message error" role="alert" hidden></p>
+      <div class="section-message message" role="status">載入中…</div>
+      <div class="section-body"></div>
+    </section>
+
+    <section id="history" class="panel" aria-labelledby="history-title">
+      <h2 id="history-title">房間歷史</h2>
+      <p class="section-alert message error" role="alert" hidden></p>
+      <div class="section-message message" role="status">載入中…</div>
+      <div class="section-body"></div>
+    </section>
+
+    <section id="usage" class="panel" aria-labelledby="usage-title">
+      <h2 id="usage-title">用量</h2>
+      <p class="section-alert message error" role="alert" hidden></p>
+      <div class="section-message message" role="status">載入中…</div>
+      <div class="section-body"></div>
+    </section>
+  </main>
+</body>
+</html>

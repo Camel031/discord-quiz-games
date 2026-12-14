@@ -509,3 +509,20 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - `npx wrangler deploy` 之後，把 `https://discord-quiz-games.<子網域>.workers.dev/interactions` 填進測試 application 的 Interactions Endpoint URL，再執行 `node tools/register_commands.mjs`。
 - 部署後確認 `/dev/rooms` 與 `/universities/answers.json` 都回 404，再在測試伺服器試玩一場。
 - Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log，並存成檔案（`| Tee-Object -FilePath <路徑>`）。部署之後不要再同時跑本機 Worker 連同一個測試 application，否則 Gateway 會有兩條連線。Gateway 印的 JSON 行有 `connect`、`ready`、`resumed`、`reconnect`、`close` 等 event，另外每次 alarm（約每 15 秒）一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`（沒連線時也會印），不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`，之後不再有統計行。Gateway 每 5 分鐘對一次帳，問每個頻道的房間是否還開著，拿掉沒有房間的頻道時印 `{"gateway":<shard>,"event":"reconcile","dropped":N,"kept":N}`。每個 shard 每個 UTC 日最多 Identify `floor(300 / shard 數)` 次（Resume 不算），用完時印 `{"gateway":<shard>,"event":"identify-cap","count":N}` 與 `[gateway] daily identify cap reached; waiting until <時間>`，這個 shard 停到下一個 UTC 日才重連。看到這行要擁有者處理，先查是什麼造成反覆 Identify（例如 token 失效或連續的 invalid session）。tail 輸出是多行縮排的 JSON，log 內容在 `logs[].message` 裡，整理方式見 checklist。房間閒置 30 分鐘或存活 12 小時就結束，Gateway 會跟著關閉，所以觀察要保持房間活動或分段進行。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
+
+## 管理頁
+
+擁有者看房間、封鎖名單與用量的頁面，網址是 `https://<Worker 網址>/admin/`（`/admin` 會轉到 `/admin/`）。頁面分四塊：
+
+- 開著的房間：每個房間的伺服器、頻道、遊戲與觀眾數，可以強制結束。強制結束時觀眾會立刻斷線，成績照常貼到 Discord。
+- 封鎖名單：封鎖或解除封鎖伺服器與使用者。被封鎖的伺服器不列在大廳，勾選「也不能開場」時也不能 `/start`。被封鎖的使用者不能開場，也不能主持。ID 要是 17 到 20 位數字，原因最多 200 字。
+- 房間歷史：從新到舊，一次 50 筆，按「載入更多」看更早的。開場者的資料已經刪除時顯示「已刪除」。
+- 用量：今天（台灣時間）開了幾個房間、現在開著幾個，以及每個 Gateway shard 的連線狀態、頻道數、今天（UTC）的 Identify 次數與停止原因。
+
+開著的房間與用量每 30 秒更新一次，分頁在背景時不更新。
+
+存取方式：
+
+- 頁面在 Cloudflare Access 後面，要先設好 Access（Task 12），並在 `wrangler.jsonc` 的 `vars` 填 `ACCESS_TEAM_DOMAIN`（`https://<team>.cloudflareaccess.com`，結尾不加 `/`）與 `ACCESS_AUD`（Access application 的 AUD tag）。兩個值有一個是空的，`/admin` 就一律回 404。
+- Worker 自己再檢查每個請求的 Access token（`Cf-Access-Jwt-Assertion` header）：簽章、`aud`、`iss` 與有效時間。沒有 token 或 token 不對時，回應和不存在的頁面一樣是 404，所以看不到頁面時回 404 是正常的，先確認 Access 登入的是擁有者的帳號。
+- Discord ID 只出現在這個頁面上，Worker 不把它寫進 log。不過解除封鎖的請求網址含有 ID（`DELETE /admin/api/blocklist/users/<ID>`），`wrangler tail` 與 `wrangler dev` 列出請求時會帶著網址。和管理頁有關的 log：每次變更一行，例如 `{"admin":"end-room"}`（其他是 `block-guild`、`unblock-guild`、`block-user`、`unblock-user`）；token 檢查沒通過時一行 `[admin] access denied` 加上原因代號（例如 `missing`、`exp`、`aud`），不含 token 與 email。

@@ -1,0 +1,132 @@
+/*
+ * The owner's admin page: plain and dense, in the greys and fonts of the shell (shell/shell.css).
+ * Tables stack into labelled lines on a narrow screen, so the page never scrolls sideways.
+ */
+:root {
+  --bar: #18191c;
+  --page: #f2f2f3;
+  --panel: #ffffff;
+  --text: #1d1e22;
+  --muted: #565961;
+  --line: #d9dade;
+  --control: #80838c;
+  --hover: #ececef;
+  --error: #b3261e;
+  --focus: #0b57a4;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: system-ui, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.bar { padding: 0 16px; background: var(--bar); color: #ffffff; }
+.bar h1 { margin: 0; font-size: 18px; line-height: 46px; }
+
+main {
+  display: grid;
+  gap: 12px;
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: 12px;
+}
+.panel {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+h2 { margin: 0 0 8px; font-size: 17px; }
+h3 { margin: 12px 0 4px; font-size: 15px; }
+
+.message { margin: 4px 0; color: var(--muted); }
+.message.error, .error { color: var(--error); font-weight: 600; }
+.muted { color: var(--muted); }
+.hint { margin: 0; color: var(--muted); font-size: 14px; }
+.id { font-family: ui-monospace, Consolas, "Courier New", monospace; font-size: 13px; }
+
+/* ---------- tables ---------- */
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+th, td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+th { color: var(--muted); font-size: 14px; font-weight: 600; }
+.more { margin: 8px 0 0; }
+
+/* ---------- controls ---------- */
+button, input { font: inherit; color: var(--text); }
+button {
+  min-height: 32px;
+  padding: 2px 12px;
+  border: 1px solid var(--control);
+  border-radius: 3px;
+  background: var(--panel);
+  cursor: pointer;
+}
+button:hover:not(:disabled) { background: var(--hover); }
+button:disabled { color: var(--muted); cursor: default; }
+button.danger:not(:disabled) { border-color: var(--error); color: var(--error); }
+input:not([type="checkbox"]) {
+  width: 100%;
+  min-height: 32px;
+  padding: 2px 6px;
+  border: 1px solid var(--control);
+  border-radius: 3px;
+}
+input[aria-invalid="true"] { border-color: var(--error); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.forms {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+.block-form {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  padding: 8px 12px 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.block-form h3 { margin: 0 0 4px; }
+.block-form button { justify-self: start; margin-top: 4px; }
+.field-error { margin: 0; color: var(--error); font-size: 14px; }
+.check { display: flex; gap: 6px; align-items: baseline; }
+
+.numbers { display: flex; flex-wrap: wrap; gap: 8px 32px; margin: 0 0 4px; }
+.numbers dt { color: var(--muted); font-size: 14px; }
+.numbers dd { margin: 0; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* A narrow screen: each row becomes a block of "label  value" lines. */
+@media (max-width: 48rem) {
+  table.stack thead { display: none; }
+  table.stack, table.stack tbody, table.stack tr, table.stack td { display: block; }
+  table.stack tr { padding: 6px 0; border-bottom: 1px solid var(--line); }
+  table.stack td {
+    display: grid;
+    grid-template-columns: 7em minmax(0, 1fr);
+    gap: 8px;
+    padding: 1px 0;
+    border: 0;
+  }
+  table.stack td::before { content: attr(data-label); color: var(--muted); font-size: 14px; }
+  table.stack td > button { justify-self: start; }
+}

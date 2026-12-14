@@ -1,3 +1,4 @@
+import { handleAdmin, isAdminPath, isAdminSpelling, missingPage } from './admin.js';
 import { CLIENT_HEADER, clientKey } from './clientkey.js';
 import { handleInteraction } from './interactions.js';
 import { purgeExpired } from './privacy.js';
@@ -7,7 +8,9 @@ export { RoomDO } from './room.js';
 export { GatewayDO } from './gateway.js';
 export { ConnectionsDO } from './connections.js';
 
-// Keep in step with run_worker_first in wrangler.jsonc.
+// Keep in step with run_worker_first in wrangler.jsonc. Its admin entries ("/admin", "/admin/*",
+// "/admin.html", "/*%*", "//*") are left out: route() answers the admin paths and their other
+// spellings first (admin.js), and any other path with "%" or "//" goes on to the static assets.
 const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
 
 const CODE_RE = /^[a-z0-9]{10}$/;
@@ -155,6 +158,9 @@ async function devRoutes(request, env) {
 
 async function route(request, env, ctx) {
   const { pathname } = new URL(request.url);
+  // Before any other route, for every method: nothing of the admin page without the owner's token.
+  if (isAdminPath(pathname)) return handleAdmin(request, env);
+  if (isAdminSpelling(pathname)) return missingPage(request, env);
   if (request.method === 'GET') {
     const page = pathname.match(ROOM_PAGE);
     if (page) return roomPage(request, env, page[1]);

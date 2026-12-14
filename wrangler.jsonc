@@ -5,7 +5,12 @@
   "assets": {
     "directory": "./games",
     "binding": "ASSETS",
-    "run_worker_first": ["/r/*", "/ws/*", "/interactions", "/dev/*", "/festivals/img/*"],
+    // "/admin.html", "/*%*" and "//*" bring other spellings of the admin paths ("/%61dmin/",
+    // "//admin/") to the Worker; the assets would answer them with a redirect to /admin/.
+    "run_worker_first": [
+      "/r/*", "/ws/*", "/interactions", "/dev/*", "/festivals/img/*",
+      "/admin", "/admin/*", "/admin.html", "/*%*", "//*"
+    ],
     "not_found_handling": "none"
   },
   "durable_objects": {
@@ -23,7 +28,9 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "quiz-rooms", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
   ],
-  "vars": { "GATEWAY_SHARDS": "1" },
+  // ACCESS_TEAM_DOMAIN (https://<team>.cloudflareaccess.com) and ACCESS_AUD (the Access
+  // application's AUD tag) open the admin page; while either is empty, /admin is a 404.
+  "vars": { "GATEWAY_SHARDS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
   // Daily at 19:17 UTC (03:17 in Taiwan): the purge of old score flush markers.
   "triggers": { "crons": ["17 19 * * *"] }
 }

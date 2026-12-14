@@ -125,7 +125,7 @@ export class GatewayDO extends DurableObject {
   status() {
     const identify = this.ctx.storage.kv.get('identify');
     const identifiesToday = identify?.day === utcDay(Date.now()) ? identify.count : 0;
-    return { connected: this.ws !== null, channels: this.channels.size, identifiesToday, ...this.counts };
+    return { connected: this.ws !== null, channels: this.channels.size, identifiesToday, stopped: this.stopped, ...this.counts };
   }
 
   // Open a socket; the handshake continues when Hello arrives.
