@@ -1,6 +1,66 @@
-// Pure view models of the admin page (admin.js draws them). Each view returns
-// { state: 'empty' } or { state: 'ready', ... } with every value already turned into display text;
-// admin.js puts that text into the page as text, never as HTML.
+// Pure parts of the admin page (admin.js does the fetching and drawing): the requests it makes, the
+// messages for failures, and the view models. Each view returns { state: 'empty' } or
+// { state: 'ready', ... } with every value already turned into display text; admin.js puts that
+// text into the page as text, never as HTML.
+
+// ---------- requests ----------
+
+const API = '/admin/api';
+
+// Every request the page makes, as { path, method, body }. Discord IDs go in the JSON body, never in
+// the path or the query: request URLs show up in the Worker's request logs (wrangler tail).
+export const requests = {
+  rooms: () => ({ path: `${API}/rooms` }),
+  endRoom: (code) => ({ path: `${API}/rooms/${encodeURIComponent(code)}/end`, method: 'POST', body: {} }),
+  blocklist: () => ({ path: `${API}/blocklist` }),
+  block: (kind, body) => ({ path: `${API}/blocklist/${kind}`, method: 'POST', body }),
+  unblock: (kind, id) => ({
+    path: `${API}/blocklist/${kind}/remove`,
+    method: 'POST',
+    body: kind === 'guilds' ? { guildId: id } : { userId: id },
+  }),
+  // before is the opaque position the last page gave (created_at and room code, no ID).
+  history: (before = null) => ({ path: before === null ? `${API}/history` : `${API}/history?before=${encodeURIComponent(before)}` }),
+  usage: () => ({ path: `${API}/usage` }),
+};
+
+/** An answer with an error status, or one that is not JSON: data is the parsed body or null. */
+export class ApiError extends Error {
+  constructor(status, data) {
+    const code = typeof data?.error === 'string' ? data.error : null;
+    super(`HTTP ${status}${code ? ` ${code}` : ''}`);
+    this.status = status;
+    this.code = code; // the API's error, such as 'not open'; null without a JSON answer
+    this.json = data !== null;
+  }
+}
+
+// ---------- failure messages ----------
+
+const LOAD_FAILED = '載入失敗，請稍後再試。';
+const ACTION_FAILED = '操作失敗，請稍後再試。';
+const LOGIN_EXPIRED = '登入可能已經過期，請重新整理頁面。';
+const ACTION_LOGIN_EXPIRED = '操作沒有完成，登入可能已經過期，請重新整理頁面。';
+
+// No answer from the API itself: the fetch failed (a TypeError) or what came back is not JSON. That
+// is what an expired Access session looks like, since Access sends the request to its login page.
+const noApiAnswer = (err) => err instanceof TypeError || (err instanceof ApiError && !err.json);
+
+/** The lines a section shows when loading it failed. */
+export const loadFailureLines = (err) => (noApiAnswer(err) ? [LOAD_FAILED, LOGIN_EXPIRED] : [LOAD_FAILED]);
+
+/** The message for a change that failed. */
+export const actionFailureText = (err) => (noApiAnswer(err) ? ACTION_LOGIN_EXPIRED : ACTION_FAILED);
+
+/** The message for an end that failed: only the API's own 'not open' means the room already ended. */
+export function endFailureText(err) {
+  if (noApiAnswer(err)) return ACTION_LOGIN_EXPIRED;
+  if (err.code === 'not open') return '這個房間已經結束了。';
+  if (err.status === 500) return '結束房間時發生錯誤，請稍後重新整理確認房間是否已經結束。';
+  return ACTION_FAILED;
+}
+
+// ---------- view models ----------
 
 // The same checks as worker/admin.js: Discord IDs are 17 to 20 digits, and a block reason has at
 // most ADMIN_REASON_MAX_CHARS (worker/limits.js) characters.

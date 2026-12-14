@@ -1,13 +1,15 @@
 import { requireAccess } from './access.js';
 import { blockGuild, blockUser, listBlocklist, unblockGuild, unblockUser } from './blocklist.js';
+import { isOrphan } from './interactions.js';
 import { ADMIN_HISTORY_PAGE_SIZE, ADMIN_REASON_MAX_CHARS } from './limits.js';
-import { countRoomsSince, findOpenRoom, listAllOpenRooms, listRoomHistory, roomName } from './registry.js';
+import { closeRoom, countRoomsSince, findOpenRoom, listAllOpenRooms, listRoomHistory, roomName } from './registry.js';
 
 /**
  * The owner's admin page under /admin: the page itself (games/admin) and its JSON API under
  * /admin/api/. Every request needs the owner's Cloudflare Access token (access.js). Without one the
  * answer is the same 404 as any page that does not exist, so nothing tells that /admin is there.
- * Discord IDs appear only in these answers, never in a log line.
+ * Discord IDs appear only in these answers, never in a log line, and requests carry them in the
+ * JSON body, never in the URL (request URLs show up in wrangler tail).
  */
 
 const API_PREFIX = '/admin/api/';
@@ -100,10 +102,17 @@ async function endRoom({ env, match }) {
   const code = match[1];
   const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
   if (room === null) return json({ error: 'not open' }, 404);
+  const stub = roomStub(env, room);
+  // A D1 row with no room behind it is only closed, as /end does.
+  if (await isOrphan(stub, room)) {
+    await closeRoom(env.DB, room.code, Date.now());
+    return changed('end-room');
+  }
   try {
-    await roomStub(env, room).end('admin');
+    await stub.end('admin');
   } catch (err) {
-    // An end that failed halfway is finished by the room's own alarm (pre-flight P10).
+    // An open room whose end failed halfway finishes it with its own alarm (pre-flight P10). A row
+    // younger than ORPHAN_GRACE_MS whose room is not open yet also lands here and is left alone.
     console.error('[admin] ending a room failed', err?.message ?? err);
     return json({ error: 'end failed' }, 500);
   }
@@ -118,9 +127,10 @@ async function addGuild({ request, env }) {
   return changed('block-guild');
 }
 
-async function removeGuild({ env, match }) {
-  if (!isId(match[1])) return invalid();
-  await unblockGuild(env.DB, match[1]);
+async function removeGuild({ request, env }) {
+  const { guildId } = (await readBody(request)) ?? {};
+  if (!isId(guildId)) return invalid();
+  await unblockGuild(env.DB, guildId);
   return changed('unblock-guild');
 }
 
@@ -132,9 +142,10 @@ async function addUser({ request, env }) {
   return changed('block-user');
 }
 
-async function removeUser({ env, match }) {
-  if (!isId(match[1])) return invalid();
-  await unblockUser(env.DB, match[1]);
+async function removeUser({ request, env }) {
+  const { userId } = (await readBody(request)) ?? {};
+  if (!isId(userId)) return invalid();
+  await unblockUser(env.DB, userId);
   return changed('unblock-user');
 }
 
@@ -168,15 +179,15 @@ async function usage({ env }) {
   return json({ roomsToday, openRooms: open.length, gateway });
 }
 
-// name is what a failure log says, since the path itself can hold an ID.
+// name is what a failure log says, rather than the path.
 const ROUTES = [
   { method: 'GET', path: /^rooms$/, name: 'rooms', run: listRooms },
   { method: 'POST', path: /^rooms\/([^/]+)\/end$/, name: 'end-room', run: endRoom },
   { method: 'GET', path: /^blocklist$/, name: 'blocklist', run: async ({ env }) => json(await listBlocklist(env.DB)) },
   { method: 'POST', path: /^blocklist\/guilds$/, name: 'block-guild', run: addGuild },
-  { method: 'DELETE', path: /^blocklist\/guilds\/([^/]+)$/, name: 'unblock-guild', run: removeGuild },
+  { method: 'POST', path: /^blocklist\/guilds\/remove$/, name: 'unblock-guild', run: removeGuild },
   { method: 'POST', path: /^blocklist\/users$/, name: 'block-user', run: addUser },
-  { method: 'DELETE', path: /^blocklist\/users\/([^/]+)$/, name: 'unblock-user', run: removeUser },
+  { method: 'POST', path: /^blocklist\/users\/remove$/, name: 'unblock-user', run: removeUser },
   { method: 'GET', path: /^history$/, name: 'history', run: history },
   { method: 'GET', path: /^usage$/, name: 'usage', run: usage },
 ];
@@ -186,10 +197,9 @@ const isJsonBody = (request) =>
 
 async function api(request, env, url) {
   const { method } = request;
-  // Changes come only from the page itself: another site's form or script cannot make them.
-  if (method === 'POST' || method === 'DELETE') {
-    if (request.headers.get('Origin') !== url.origin) return json({ error: 'forbidden' }, 403);
-    if (method === 'POST' && !isJsonBody(request)) return json({ error: 'forbidden' }, 403);
+  // Changes (all POST) come only from the page itself: another site's form or script cannot make them.
+  if (method === 'POST' && (request.headers.get('Origin') !== url.origin || !isJsonBody(request))) {
+    return json({ error: 'forbidden' }, 403);
   }
   const path = url.pathname.slice(API_PREFIX.length);
   for (const route of ROUTES) {

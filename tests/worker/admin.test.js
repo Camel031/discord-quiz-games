@@ -3,7 +3,7 @@ import { createExecutionContext, runInDurableObject, waitOnExecutionContext } fr
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import worker from '../../worker/index.js';
 import { devRecorder } from '../../worker/discord.js';
-import { ADMIN_REASON_MAX_CHARS } from '../../worker/limits.js';
+import { ADMIN_REASON_MAX_CHARS, ORPHAN_GRACE_MS } from '../../worker/limits.js';
 import { roomName } from '../../worker/registry.js';
 import { EMAIL, certFetches, claims, generateKey, publicJwk, serveCerts, signJwt } from './accesstoken.js';
 import { applySchema } from './helpers.js';
@@ -122,7 +122,8 @@ describe('admin access', () => {
       ['HEAD', '/admin/'],
       ['GET', '/admin/api/rooms'],
       ['POST', `/admin/api/rooms/${code}/end`],
-      ['DELETE', `/admin/api/blocklist/guilds/${guildId}`],
+      ['POST', '/admin/api/blocklist/guilds/remove'],
+      ['DELETE', '/admin/api/blocklist'],
       ['PUT', '/admin/api/usage'],
     ];
     for (const [method, path] of requests) {
@@ -236,13 +237,51 @@ describe('admin api', () => {
 
   it('an end that fails answers 500 and is logged', async () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
-    const room = { code: 'failingend', guildId: snowflake(31), channelId: snowflake(32), hostUserId: snowflake(33), createdAt: Date.now() };
+    const createdAt = Date.now() - ORPHAN_GRACE_MS - 60_000;
+    const room = { code: 'failingend', guildId: snowflake(31), channelId: snowflake(32), hostUserId: snowflake(33), createdAt };
     await insertRoom(room);
-    const failing = { getByName: () => ({ end: () => Promise.reject(new Error('D1 is down')) }) };
+    // An open room (not an orphan) whose end throws.
+    const failing = {
+      getByName: () => ({
+        info: async () => ({ code: room.code, open: true, ending: false }),
+        end: () => Promise.reject(new Error('D1 is down')),
+      }),
+    };
     const res = await asOwner(`/admin/api/rooms/${room.code}/end`, { method: 'POST', vars: { ROOM: failing } });
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: 'end failed' });
     expect(error.mock.calls.some((args) => String(args[0]).startsWith('[admin]'))).toBe(true);
+    expect(await endedAt(room.code)).toBeNull();
+  });
+
+  it('an orphan row past the grace period is closed by end', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    // An open D1 row whose Room DO never opened (an open and its cleanup both failed).
+    const room = {
+      code: 'orphanroom', guildId: snowflake(34), channelId: snowflake(35), hostUserId: snowflake(36),
+      createdAt: Date.now() - ORPHAN_GRACE_MS - 60_000,
+    };
+    await insertRoom(room);
+    expect((await roomStub(room.guildId, room.channelId).info()).open).toBe(false);
+    const res = await asOwner(`/admin/api/rooms/${room.code}/end`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(await endedAt(room.code)).not.toBeNull();
+    expect((await ownerJson('/admin/api/rooms')).rooms).toEqual([]);
+    expect(log.mock.calls.map((args) => args[0])).toContain(JSON.stringify({ admin: 'end-room' }));
+  });
+
+  it('a row inside the grace period is not closed', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // Young enough to belong to a /start that is still opening its room.
+    const room = { code: 'youngroom1', guildId: snowflake(37), channelId: snowflake(38), hostUserId: snowflake(39), createdAt: Date.now() };
+    await insertRoom(room);
+    const res = await asOwner(`/admin/api/rooms/${room.code}/end`, { method: 'POST' });
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: 'end failed' });
+    expect(error).toHaveBeenCalled();
+    expect(await endedAt(room.code)).toBeNull();
+    expect((await ownerJson('/admin/api/rooms')).rooms.map((r) => r.code)).toEqual([room.code]);
   });
 
   it('changes need the same origin', async () => {
@@ -250,24 +289,32 @@ describe('admin api', () => {
     const code = await startRoom(guildId, channelId, snowflake(43));
     const end = `/admin/api/rooms/${code}/end`;
     const json = { 'Content-Type': 'application/json' };
+    const [keptGuild, keptUser] = [snowflake(44), snowflake(45)];
+    await asOwner('/admin/api/blocklist/guilds', { method: 'POST', body: { guildId: keptGuild, noStart: true, reason: '' } });
+    await asOwner('/admin/api/blocklist/users', { method: 'POST', body: { userId: keptUser, reason: '' } });
+    const before = await ownerJson('/admin/api/blocklist');
+    const addGuild = { guildId, noStart: true, reason: '' };
     // Every request carries a valid token; only Origin and Content-Type differ.
     const refused = [
-      { method: 'POST', path: end, headers: json },
-      { method: 'POST', path: end, headers: { ...json, Origin: 'https://evil.example' } },
-      { method: 'POST', path: end, headers: { ...json, Origin: 'null' } },
-      { method: 'POST', path: end, headers: { Origin: ORIGIN } },
-      { method: 'POST', path: end, headers: { Origin: ORIGIN, 'Content-Type': 'text/plain' } },
-      { method: 'POST', path: '/admin/api/blocklist/guilds', headers: { Origin: ORIGIN, 'Content-Type': 'application/x-www-form-urlencoded' } },
-      { method: 'DELETE', path: `/admin/api/blocklist/guilds/${guildId}`, headers: {} },
-      { method: 'DELETE', path: `/admin/api/blocklist/users/${snowflake(43)}`, headers: { Origin: 'https://evil.example' } },
+      { path: end, headers: json },
+      { path: end, headers: { ...json, Origin: 'https://evil.example' } },
+      { path: end, headers: { ...json, Origin: 'null' } },
+      { path: end, headers: { Origin: ORIGIN } },
+      { path: end, headers: { Origin: ORIGIN, 'Content-Type': 'text/plain' } },
+      { path: '/admin/api/blocklist/guilds', headers: { Origin: ORIGIN, 'Content-Type': 'application/x-www-form-urlencoded' }, body: addGuild },
+      { path: '/admin/api/blocklist/guilds', headers: json, body: addGuild },
+      { path: '/admin/api/blocklist/guilds/remove', headers: json, body: { guildId: keptGuild } },
+      { path: '/admin/api/blocklist/guilds/remove', headers: { Origin: ORIGIN, 'Content-Type': 'text/plain' }, body: { guildId: keptGuild } },
+      { path: '/admin/api/blocklist/users/remove', headers: { ...json, Origin: 'https://evil.example' }, body: { userId: keptUser } },
     ];
-    for (const { method, path, headers } of refused) {
-      const body = method === 'POST' ? { guildId, noStart: true, reason: '' } : undefined;
-      const res = await call(path, { method, token, headers, body });
-      expect(res.status, `${method} ${path} ${JSON.stringify(headers)}`).toBe(403);
+    for (const { path, headers, body = {} } of refused) {
+      const res = await call(path, { method: 'POST', token, headers, body });
+      expect(res.status, `POST ${path} ${JSON.stringify(headers)}`).toBe(403);
     }
     expect(await endedAt(code)).toBeNull();
-    expect((await ownerJson('/admin/api/blocklist')).guilds).toEqual([]);
+    expect(await ownerJson('/admin/api/blocklist')).toEqual(before);
+    expect(before.guilds.map((g) => g.guildId)).toEqual([keptGuild]);
+    expect(before.users.map((u) => u.userId)).toEqual([keptUser]);
     // A charset parameter is still JSON.
     const ok = await asOwner(end, { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' } });
     expect(ok.status).toBe(200);
@@ -298,7 +345,11 @@ describe('admin api', () => {
     await roomStub(guildId, snowflake(55)).end('test');
 
     await asOwner('/admin/api/blocklist/guilds', { method: 'POST', body: { guildId, noStart: true, reason: '' } });
-    const unblocked = await asOwner(`/admin/api/blocklist/guilds/${guildId}`, { method: 'DELETE' });
+    // The ID goes in the body, never in the URL (ruling T11-1); the old URL form is not a route.
+    const byUrl = await asOwner(`/admin/api/blocklist/guilds/${guildId}`, { method: 'DELETE' });
+    expect(byUrl.status).toBe(404);
+    expect((await ownerJson('/admin/api/blocklist')).guilds).toHaveLength(1);
+    const unblocked = await asOwner('/admin/api/blocklist/guilds/remove', { method: 'POST', body: { guildId } });
     expect(unblocked.status).toBe(200);
     expect(await unblocked.json()).toEqual({ ok: true });
     const reopened = await startRoom(guildId, snowflake(56), host);
@@ -309,7 +360,8 @@ describe('admin api', () => {
     expect((await ownerJson('/admin/api/blocklist')).users).toEqual([{ userId, reason: '洗版', createdAt: expect.any(Number) }]);
     expect(await startRoom(snowflake(57), snowflake(58), userId)).toBeNull();
     expect(lastEdit()).toBe('You cannot host quiz rooms.');
-    expect((await asOwner(`/admin/api/blocklist/users/${userId}`, { method: 'DELETE' })).status).toBe(200);
+    expect((await asOwner(`/admin/api/blocklist/users/${userId}`, { method: 'DELETE' })).status).toBe(404);
+    expect((await asOwner('/admin/api/blocklist/users/remove', { method: 'POST', body: { userId } })).status).toBe(200);
     expect(await ownerJson('/admin/api/blocklist')).toEqual({ guilds: [], users: [] });
 
     const longest = '字'.repeat(ADMIN_REASON_MAX_CHARS);
@@ -325,8 +377,10 @@ describe('admin api', () => {
       ['POST', '/admin/api/blocklist/users', { userId, reason: 42 }],
       ['POST', '/admin/api/blocklist/users', 'not json'],
       ['POST', '/admin/api/blocklist/users', '[]'],
-      ['DELETE', '/admin/api/blocklist/guilds/abc', undefined],
-      ['DELETE', '/admin/api/blocklist/users/abc', undefined],
+      ['POST', '/admin/api/blocklist/guilds/remove', { guildId: 'abc' }],
+      ['POST', '/admin/api/blocklist/guilds/remove', { userId }],
+      ['POST', '/admin/api/blocklist/users/remove', { userId: 'abc' }],
+      ['POST', '/admin/api/blocklist/users/remove', 'not json'],
     ];
     for (const [method, path, body] of invalid) {
       const res = await asOwner(path, { method, body });
@@ -401,7 +455,12 @@ describe('admin api', () => {
   });
 
   it('other api paths are 404', async () => {
-    for (const [method, path] of [['GET', '/admin/api/'], ['GET', '/admin/api/nothing'], ['POST', '/admin/api/rooms'], ['GET', '/admin/api/rooms/abcdefghij/end'], ['DELETE', '/admin/api/blocklist']]) {
+    const requests = [
+      ['GET', '/admin/api/'], ['GET', '/admin/api/nothing'], ['POST', '/admin/api/rooms'], ['GET', '/admin/api/rooms/abcdefghij/end'],
+      ['DELETE', '/admin/api/blocklist'], ['DELETE', `/admin/api/blocklist/guilds/${snowflake(81)}`],
+      ['DELETE', `/admin/api/blocklist/users/${snowflake(82)}`], ['GET', '/admin/api/blocklist/users/remove'],
+    ];
+    for (const [method, path] of requests) {
       const res = await asOwner(path, { method, body: method === 'POST' ? '{}' : undefined });
       expect(res.status, `${method} ${path}`).toBe(404);
       expect(await res.json()).toEqual({ error: 'not found' });
@@ -416,9 +475,9 @@ describe('admin api', () => {
       vi.spyOn(console, level).mockImplementation((...args) => lines.push(args.map(String).join(' ')));
     }
     await asOwner('/admin/api/blocklist/guilds', { method: 'POST', body: { guildId, noStart: true, reason: '' } });
-    await asOwner(`/admin/api/blocklist/guilds/${guildId}`, { method: 'DELETE' });
+    await asOwner('/admin/api/blocklist/guilds/remove', { method: 'POST', body: { guildId } });
     await asOwner('/admin/api/blocklist/users', { method: 'POST', body: { userId, reason: '' } });
-    await asOwner(`/admin/api/blocklist/users/${userId}`, { method: 'DELETE' });
+    await asOwner('/admin/api/blocklist/users/remove', { method: 'POST', body: { userId } });
     await asOwner(`/admin/api/rooms/${code}/end`, { method: 'POST' });
     await asOwner('/admin/api/history');
     await call('/admin/api/rooms', { token: await signJwt(claims(Date.now(), { aud: ['other-aud'] }), { key }) });

@@ -64,7 +64,7 @@ const roomStub = (env, guildId, channelId) => env.ROOM.getByName(roomName(guildI
 // An open D1 row is an orphan when the channel's Room DO is neither open nor ending with its code,
 // for example after an open that failed and a close that failed too. A half-ended room finishes its
 // own end, and a row younger than ORPHAN_GRACE_MS may belong to a /start still opening its room.
-async function isOrphan(stub, room) {
+export async function isOrphan(stub, room) {
   if (Date.now() - room.createdAt < ORPHAN_GRACE_MS) return false;
   const info = await stub.info();
   return info.code !== room.code || (!info.open && !info.ending);

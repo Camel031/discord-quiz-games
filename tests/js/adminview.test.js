@@ -2,13 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
+  ApiError,
   GAME_TITLES,
   REASON_MAX_CHARS,
+  actionFailureText,
   blocklistView,
+  endFailureText,
   formatTime,
   historyView,
   idError,
+  loadFailureLines,
   reasonError,
+  requests,
   roomsView,
   usageView,
 } from '../../games/admin/adminview.js';
@@ -134,4 +139,59 @@ test('the page uses the worker limit and the shell game titles', () => {
   const games = JSON.parse(readFileSync('games/shell/games.json', 'utf8'));
   const ready = Object.fromEntries(games.filter((g) => g.ready).map((g) => [g.key, g.title]));
   assert.deepEqual(GAME_TITLES, ready);
+});
+
+test('no request the page builds carries a Discord ID in its URL', () => {
+  const ids = [GUILD, CHANNEL, USER];
+  const built = [
+    requests.rooms(),
+    requests.endRoom('abcde12345'),
+    requests.blocklist(),
+    requests.block('guilds', { guildId: GUILD, noStart: true, reason: '' }),
+    requests.block('users', { userId: USER, reason: '' }),
+    requests.unblock('guilds', GUILD),
+    requests.unblock('users', USER),
+    requests.history(),
+    requests.history('1765000000000.abcde12345'),
+    requests.usage(),
+  ];
+  for (const { path } of built) {
+    assert.ok(path.startsWith('/admin/api/'), path);
+    for (const id of ids) assert.ok(!path.includes(id), `${path} contains ${id}`);
+  }
+  // Removing a block names the ID in the JSON body instead.
+  assert.deepEqual(requests.unblock('guilds', GUILD), { path: '/admin/api/blocklist/guilds/remove', method: 'POST', body: { guildId: GUILD } });
+  assert.deepEqual(requests.unblock('users', USER), { path: '/admin/api/blocklist/users/remove', method: 'POST', body: { userId: USER } });
+  assert.equal(requests.history('1765000000000.abcde12345').path, '/admin/api/history?before=1765000000000.abcde12345');
+  // admin.js builds no API URL of its own: every request comes from these builders.
+  const page = readFileSync('games/admin/admin.js', 'utf8');
+  assert.ok(!page.includes('/admin/api'), 'admin.js has its own /admin/api URL');
+  assert.equal(page.match(/\bfetch\(/g)?.length, 1);
+});
+
+test('a failure without an answer from the API reads as an expired login', () => {
+  const expiredAction = '操作沒有完成，登入可能已經過期，請重新整理頁面。';
+  const notJson = new ApiError(404, null); // Access sent the request to its login page
+  const network = new TypeError('Failed to fetch'); // a redirect fetch cannot follow
+  const notOpen = new ApiError(404, { error: 'not open' });
+  const forbidden = new ApiError(403, { error: 'forbidden' });
+  const endFailed = new ApiError(500, { error: 'end failed' });
+  const invalid = new ApiError(400, { error: 'invalid input' });
+
+  assert.equal(notOpen.code, 'not open');
+  assert.equal(notJson.code, null);
+  assert.equal(endFailureText(notOpen), '這個房間已經結束了。');
+  assert.equal(endFailureText(endFailed), '結束房間時發生錯誤，請稍後重新整理確認房間是否已經結束。');
+  for (const err of [notJson, network]) assert.equal(endFailureText(err), expiredAction);
+  // A refused request is not a room that is not open.
+  assert.equal(endFailureText(forbidden), '操作失敗，請稍後再試。');
+  assert.equal(endFailureText(new ApiError(404, { error: 'not found' })), '操作失敗，請稍後再試。');
+
+  for (const err of [notJson, network]) assert.equal(actionFailureText(err), expiredAction);
+  for (const err of [forbidden, invalid, endFailed]) assert.equal(actionFailureText(err), '操作失敗，請稍後再試。');
+
+  for (const err of [notJson, network]) {
+    assert.deepEqual(loadFailureLines(err), ['載入失敗，請稍後再試。', '登入可能已經過期，請重新整理頁面。']);
+  }
+  assert.deepEqual(loadFailureLines(new ApiError(500, { error: 'server error' })), ['載入失敗，請稍後再試。']);
 });

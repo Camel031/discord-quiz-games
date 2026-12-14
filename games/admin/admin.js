@@ -2,38 +2,36 @@
 // own loading, error, empty and ready states. Every value from the API goes into the page as text
 // (textContent or text nodes), never as HTML.
 import {
+  ApiError,
   REASON_MAX_CHARS,
+  actionFailureText,
   blocklistView,
+  endFailureText,
   historyView,
   idError,
+  loadFailureLines,
   reasonError,
+  requests,
   roomsView,
   usageView,
 } from './adminview.js';
 
 const REFRESH_MS = 30_000; // open rooms and usage
 const LOADING = '載入中…';
-const LOAD_FAILED = '載入失敗，請稍後再試。';
 const BUSY = '處理中…';
-const ACTION_FAILED = '操作失敗，請稍後再試。';
 
-class ApiError extends Error {
-  constructor(status, code) {
-    super(`HTTP ${status}${code ? ` ${code}` : ''}`);
-    this.status = status;
-  }
-}
-
-async function api(path, { method = 'GET', body } = {}) {
+/** Make one of the requests of adminview.js; throws ApiError, or the fetch's own TypeError. */
+async function api({ path, method = 'GET', body }) {
   const init = { method, cache: 'no-store', headers: {} };
   if (body !== undefined) {
     init.headers['Content-Type'] = 'application/json';
     init.body = JSON.stringify(body);
   }
   const res = await fetch(path, init);
-  // An expired Access session gets the plain 404 page, which is not JSON.
+  // Access redirects an expired session to its login page: the fetch then fails with a TypeError
+  // (a redirect to another origin) or ends on that page, which is not JSON.
   const data = await res.json().catch(() => null);
-  if (!res.ok || data === null) throw new ApiError(res.status, data?.error);
+  if (!res.ok || data === null) throw new ApiError(res.status, data);
   return data;
 }
 
@@ -73,15 +71,16 @@ function createSection(id, { view, empty, draw }) {
   const message = root.querySelector('.section-message');
   const alert = root.querySelector('.section-alert');
   const body = root.querySelector('.section-body');
-  const state = { data: null, loading: false, failedTask: null, queued: null, notice: '', busy: new Set() };
+  const state = { data: null, loading: false, failed: null, queued: null, notice: '', busy: new Set() };
 
   function render() {
     const model = state.data === null ? null : view(state.data);
     message.className = 'section-message message';
-    if (state.failedTask !== null) {
+    if (state.failed !== null) {
       message.className = 'section-message message error';
-      const task = state.failedTask;
-      message.replaceChildren(LOAD_FAILED, ' ', button('重試', () => run(task)));
+      const { task, err } = state.failed;
+      const [first, ...more] = loadFailureLines(err);
+      message.replaceChildren(first, ' ', button('重試', () => run(task)), ...more.map((text) => el('div', { text })));
     } else if (model === null) {
       // Loading is only shown while there is nothing else to show.
       message.replaceChildren(LOADING);
@@ -104,13 +103,13 @@ function createSection(id, { view, empty, draw }) {
       return;
     }
     state.loading = true;
-    state.failedTask = null;
+    state.failed = null;
     render();
     try {
       state.data = await task(state.data);
     } catch (err) {
       console.error(`[admin] loading ${id} failed`, err);
-      state.failedTask = task;
+      state.failed = { task, err };
     } finally {
       state.loading = false;
       render();
@@ -123,7 +122,7 @@ function createSection(id, { view, empty, draw }) {
   }
 
   /** A change made from this section; failureText(err) is the message shown when it fails. */
-  async function act(key, request, failureText = () => ACTION_FAILED) {
+  async function act(key, request, failureText = actionFailureText) {
     state.busy.add(key);
     state.notice = '';
     render();
@@ -168,17 +167,11 @@ const rooms = createSection('rooms', {
     ));
   },
 });
-const loadRooms = (options) => rooms.run(() => api('/admin/api/rooms'), options);
-
-function endFailure(err) {
-  if (err.status === 404) return '這個房間已經結束了。';
-  if (err.status === 500) return '結束房間時發生錯誤，請稍後重新整理確認房間是否已經結束。';
-  return ACTION_FAILED;
-}
+const loadRooms = (options) => rooms.run(() => api(requests.rooms()), options);
 
 async function endRoom(code) {
   if (!confirm(`確定要結束房間 ${code}？觀眾會立刻斷線，成績照常貼到 Discord。`)) return;
-  await rooms.act(code, () => api(`/admin/api/rooms/${encodeURIComponent(code)}/end`, { method: 'POST', body: {} }), endFailure);
+  await rooms.act(code, () => api(requests.endRoom(code)), endFailureText);
   loadRooms({ queue: true });
   loadUsage({ queue: true });
   loadHistory({ queue: true });
@@ -205,13 +198,13 @@ const blocklist = createSection('blocklist', {
     body.replaceChildren(el('h3', { text: '伺服器' }), guilds, el('h3', { text: '使用者' }), users);
   },
 });
-const loadBlocklist = (options) => blocklist.run(() => api('/admin/api/blocklist'), options);
+const loadBlocklist = (options) => blocklist.run(() => api(requests.blocklist()), options);
 
 async function unblock(kind, id) {
   const what = kind === 'guilds' ? '伺服器' : '使用者';
   if (!confirm(`確定要解除${what} ${id} 的封鎖？`)) return;
   const key = `${kind === 'guilds' ? 'guild' : 'user'}:${id}`;
-  if (await blocklist.act(key, () => api(`/admin/api/blocklist/${kind}/${encodeURIComponent(id)}`, { method: 'DELETE' }))) {
+  if (await blocklist.act(key, () => api(requests.unblock(kind, id)))) {
     loadBlocklist({ queue: true });
   }
 }
@@ -244,7 +237,7 @@ function wireBlockForm(form, { kind, body }) {
     submit.disabled = true;
     submit.textContent = BUSY;
     const sent = await blocklist.act(`add:${kind}`, () =>
-      api(`/admin/api/blocklist/${kind}`, { method: 'POST', body: body(form, idInput.value.trim(), reasonInput.value.trim()) }));
+      api(requests.block(kind, body(form, idInput.value.trim(), reasonInput.value.trim()))));
     submit.disabled = false;
     submit.textContent = label;
     if (sent) {
@@ -285,11 +278,11 @@ const history = createSection('history', {
     body.replaceChildren(list, ...more);
   },
 });
-const loadHistory = (options) => history.run(() => api('/admin/api/history'), options);
+const loadHistory = (options) => history.run(() => api(requests.history()), options);
 
 function loadMore() {
   history.run(async (data) => {
-    const page = await api(`/admin/api/history?before=${encodeURIComponent(data.next)}`);
+    const page = await api(requests.history(data.next));
     return { rooms: [...data.rooms, ...page.rooms], next: page.next };
   });
 }
@@ -314,7 +307,7 @@ const usage = createSection('usage', {
     body.replaceChildren(numbers, el('h3', { text: 'Gateway' }), gateway);
   },
 });
-const loadUsage = (options) => usage.run(() => api('/admin/api/usage'), options);
+const loadUsage = (options) => usage.run(() => api(requests.usage()), options);
 
 // ---------- start ----------
 
