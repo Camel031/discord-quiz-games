@@ -9,10 +9,10 @@ const SECTIONS = {
   credits: ['universities', 'livehouses', 'festivals', 'wristbands'],
 };
 const CONTACT = 'contact@camel0311.dev';
-// Who runs each host the game pages load from, by the name the privacy policy uses.
+// Each host the game pages load from, and what its item in the privacy policy must name.
 const PROVIDERS = {
   'cdn.jsdelivr.net': 'jsDelivr',
-  'cdnjs.cloudflare.com': 'Cloudflare',
+  'cdnjs.cloudflare.com': 'cdnjs',
   'fonts.googleapis.com': 'Google Fonts',
   'fonts.gstatic.com': 'Google Fonts',
 };
@@ -47,7 +47,7 @@ test('every page is in Traditional Chinese and every section has a heading and t
     for (const id of SECTIONS[page]) {
       const [, heading, body] = section(page, id).match(/^\s*<h2>(.*?)<\/h2>(.*)$/s) ?? [];
       assert.ok(textOf(heading ?? ''), `${page}.html #${id} has no heading`);
-      assert.ok(textOf(body.replace(/<h3>.*?<\/h3>/gs, '')), `${page}.html #${id} has no text`);
+      assert.ok(textOf((body ?? '').replace(/<h3>.*?<\/h3>/gs, '')), `${page}.html #${id} has no text`);
     }
   }
 });
@@ -83,10 +83,11 @@ test('the privacy policy names everyone the game pages load from', () => {
   const games = new URL('../../games/', import.meta.url);
   const pages = globSync('*/index.html', { cwd: games }).map((file) => readFileSync(new URL(file, games), 'utf8'));
   const hosts = new Set(pages.flatMap((page) => [...page.matchAll(/https?:\/\/([^/"'\s]+)/g)].map((m) => m[1])));
+  const items = [...section('privacy', 'third-parties').matchAll(/<li>(.*?)<\/li>/gs)].map((m) => m[1]);
   assert.ok(hosts.size > 0);
   for (const host of hosts) {
     assert.ok(PROVIDERS[host], `add ${host} to the privacy policy and to PROVIDERS`);
-    assert.ok(section('privacy', 'third-parties').includes(PROVIDERS[host]), `${host}: ${PROVIDERS[host]}`);
+    assert.ok(items.some((item) => item.includes(PROVIDERS[host])), `${host}: no item names ${PROVIDERS[host]}`);
   }
 });
 
