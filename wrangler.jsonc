@@ -2,6 +2,15 @@
   "name": "discord-quiz-games",
   "main": "worker/index.js",
   "compatibility_date": "2026-10-01",
+  // The beta serves only on its own Workers Custom Domain. With routes set, workers_dev defaults to
+  // false, so the workers.dev URL stops serving. Environments inherit routes: env.production
+  // (phase 3b) must set its own. wrangler dev would also give the Worker this host in request.url
+  // (so room links would point at the beta); the README's dev commands add
+  // --infer-origin-from-routes=false to keep the real local origin.
+  "routes": [{ "pattern": "game-beta.camel0311.dev", "custom_domain": true }],
+  // No stored Workers Logs (the privacy policy says error logs are not kept); wrangler tail still
+  // streams them live.
+  "observability": { "enabled": false },
   "assets": {
     "directory": "./games",
     "binding": "ASSETS",

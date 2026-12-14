@@ -381,10 +381,12 @@ Python 與 git 照舊在 WSL 裡跑。
 ```powershell
 npx vitest run                  # Worker 測試（tests/worker），在 workerd 裡執行
 node --test "tests/js/*.test.js"  # 純 JS 測試
-npx wrangler dev                # 本機起 Worker，預設 http://127.0.0.1:8787
+npx wrangler dev --infer-origin-from-routes=false  # 本機起 Worker，預設 http://127.0.0.1:8787
 ```
 
-也可以用 `npm run test:worker` 和 `npm run dev`。
+也可以用 `npm run test:worker`。`npm run dev` 沒有加 `--infer-origin-from-routes=false`，試玩房間時請用上面的完整指令。
+
+`--infer-origin-from-routes=false` 的原因：`wrangler.jsonc` 設了測試網域的 `routes`（Custom Domain，見「部署測試環境」）之後，`wrangler dev` 預設會把 Worker 看到的網址換成 `http://game-beta.camel0311.dev`，房間的觀眾與主持人網址就會指向測試網域，而不是本機。加上這個參數，Worker 看到的仍是本機的網址（經過 cloudflared 時是 tunnel 的網址）。本機的 `wrangler dev` 一律要加。
 
 `.dev.vars` 一定要在第一次跑 wrangler 或 vitest 之前建好，而且不進版控（已列在 `.gitignore`）。原因是 `.dev.vars` 不存在時，wrangler 會退而去讀 `.env`，那裡放的是獨立 bot 的真實 Discord token，會被載進本機的 Worker。建立方式，在 `W:\home\camel0311\code\Game` 底下：
 
@@ -397,7 +399,7 @@ Set-Content -Path .dev.vars -Value 'DEV_MODE=1'
 在 UNC 對應的磁碟機上跑 wrangler dev 有三個已知狀況：
 
 - 檔案監看失敗（`EISDIR ... watch`）：啟動前設 `$env:CHOKIDAR_USEPOLLING = '1'`。
-- SQLite 鎖定失敗（`SQLITE_BUSY`）：加 `--persist-to` 指向 Windows 本機的資料夾，例如 `npx wrangler dev --persist-to C:\Temp\wstate`。
+- SQLite 鎖定失敗（`SQLITE_BUSY`）：加 `--persist-to` 指向 Windows 本機的資料夾，例如 `npx wrangler dev --infer-origin-from-routes=false --persist-to C:\Temp\wstate`。
 - Windows 上多個 dev server 可以同時綁同一個 port，curl 可能打到別人的伺服器；用冷門的 `--port` 與 `--inspector-port`，並確認 `Get-NetTCPConnection -LocalPort <port>` 的行程是自己的。
 
 靜態檔來自 `games/`。`games/.assetsignore` 讓 `answers.json` 不會被當成靜態檔送出，`games/_headers` 對所有路徑加 `X-Frame-Options` 與 `frame-ancestors`；Worker 自己回應的內容由 `worker/index.js` 補同樣的標頭。
@@ -432,11 +434,11 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 
 不接 Discord 也能完整走過一場公開房間。以下用 `C:\Temp\wstate` 當 persist 資料夾，port 用 18431（8787 常被別的程式占用，先用 `Get-NetTCPConnection -LocalPort 18431` 確認沒人用）。
 
-1. 啟動 Worker（PowerShell，工作目錄 `W:\home\camel0311\code\Game`；persist 資料夾第一次要先套用 D1 migration，見上一節）：
+1. 啟動 Worker（PowerShell，工作目錄 `W:\home\camel0311\code\Game`；persist 資料夾第一次要先套用 D1 migration，見上一節；`--infer-origin-from-routes=false` 的原因見「公開版開發（Cloudflare）」）：
 
    ```powershell
    $env:CHOKIDAR_USEPOLLING = '1'
-   npx wrangler dev --port 18431 --inspector-port 19431 --persist-to C:\Temp\wstate
+   npx wrangler dev --infer-origin-from-routes=false --port 18431 --inspector-port 19431 --persist-to C:\Temp\wstate
    ```
 
 2. 另開一個終端機建立房間並送答案：
@@ -474,11 +476,11 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
    https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot%20applications.commands&permissions=68672
    ```
 
-4. 啟動 Worker，作法和上面「本機試玩公開房間」第 1 步相同（`CHOKIDAR_USEPOLLING`、`--persist-to`，第一次要先套用 D1 migration）。下面的 cloudflared 要指向同一個 port，這裡沿用 18431；如果你改用別的 port，兩邊要一起改：
+4. 啟動 Worker，作法和上面「本機試玩公開房間」第 1 步相同（`CHOKIDAR_USEPOLLING`、`--infer-origin-from-routes=false`、`--persist-to`，第一次要先套用 D1 migration）。沒有加 `--infer-origin-from-routes=false` 時，`/start` 貼出的網址會是測試網域，不是 tunnel 的網址。下面的 cloudflared 要指向同一個 port，這裡沿用 18431；如果你改用別的 port，兩邊要一起改：
 
    ```powershell
    $env:CHOKIDAR_USEPOLLING = '1'
-   npx wrangler dev --port 18431 --inspector-port 19431 --persist-to C:\Temp\wstate
+   npx wrangler dev --infer-origin-from-routes=false --port 18431 --inspector-port 19431 --persist-to C:\Temp\wstate
    ```
 
 5. 另開一個視窗，用 cloudflared 的 quick tunnel 把本機 port 開到公開網址（需要先安裝 `cloudflared`）：
@@ -495,24 +497,52 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
    node tools/register_commands.mjs
    ```
 
-   工具從 repo 根目錄的 `.dev.vars` 讀 `DISCORD_APP_ID`、`DISCORD_TOKEN`、`DISCORD_GUILD_ID`，不論目前的工作目錄在哪。`.dev.vars` 裡缺任何一個，就印出缺的名稱並以 1 結束。成功時只印出註冊的指令名稱，失敗時只印出 HTTP status，都不印 token。指令註冊在這個測試伺服器（guild）底下，所以立刻生效。
+   工具從 repo 根目錄的 `.dev.vars` 讀 `DISCORD_APP_ID`、`DISCORD_TOKEN`、`DISCORD_GUILD_ID`，不論目前的工作目錄在哪。`.dev.vars` 裡缺任何一個，就印出缺的名稱並以 1 結束。成功時只印出註冊的指令名稱，失敗時印出 HTTP status 與 Discord 回應的開頭，都不印 token。沒有參數時，指令註冊在這個測試伺服器（guild）底下，所以立刻生效；封測時改成全域指令的 `--global` 與 `--clear-guild` 見「公開版的 Discord 指令」。
 
 `.dev.vars` 的寫法：一行一個 `KEY=VALUE`，空行與 `#` 開頭的行會被忽略，沒有 `=` 的行也會被略過；以第一個 `=` 分隔，值裡面可以再有 `=`；值照原樣保留，引號不會被去掉，所以不要加引號。
 
+## 公開版的 Discord 指令
+
+公開版（Cloudflare Workers）用 slash command，和上面獨立 bot 的 `!` 指令是兩套。回覆都是英文，定義在 `worker/commands.js`。
+
+| 指令 | 作用 | 誰能用 |
+|---|---|---|
+| `/start [game]` | 在這個頻道開一個房間；頻道公開貼出觀眾網址，主持人網址只有執行者看得到 | 有「管理頻道」權限的成員、管理員，或 `/settings host-role` 指定的身分組；封鎖名單上的使用者不能用，設了「也不能開場」的伺服器也不能用 |
+| `/end` | 結束這個頻道的房間，貼出成績 | 這個房間的開場者，或能用 `/start` 的人；封鎖名單上的使用者不能用 |
+| `/game <game>` | 切換這個頻道房間的遊戲 | 同 `/end` |
+| `/host` | 換一個新的主持人網址，舊的失效 | 同 `/end` |
+| `/rooms` | 列出這個伺服器開著的房間；在自己看不到的頻道的房間只列出數量 | 所有成員 |
+| `/rank [game\|all]` | 公開顯示這個伺服器的排行 | 所有成員 |
+| `/reset <game\|all>` | 清空這個伺服器某個遊戲或全部遊戲的分數 | 有「管理伺服器」權限的成員或管理員；其他人在指令選單裡看不到 |
+| `/settings show`、`/settings host-role [role]` | 顯示這個伺服器的設定；指定或清除可以主持的身分組 | 同 `/reset` |
+| `/profile delete` | 刪除自己在所有伺服器的分數，並把自己的使用者 ID 從所有房間紀錄拿掉 | 所有人；在伺服器或與 bot 的私訊裡都能用 |
+| `/help` | 列出指令與遊戲代號 | 所有人；在伺服器或與 bot 的私訊裡都能用 |
+
+指令用 `tools/register_commands.mjs` 註冊，值從 repo 根目錄的 `.dev.vars` 讀：
+
+- 沒有參數：註冊在 `DISCORD_GUILD_ID` 的測試伺服器，立刻生效。本機測試與第二階段的檢查用這個。
+- `--global`：註冊成全域指令，每個有 bot 的伺服器都有，不需要 `DISCORD_GUILD_ID`。Discord 的文件沒寫全域指令多久會傳到所有伺服器，註冊後在伺服器裡實際確認。
+- `--clear-guild`：對 `DISCORD_GUILD_ID` 送空的清單，清掉測試伺服器自己的指令。同時有全域與 guild 指令時，選單裡每個指令會出現兩份，所以改成全域之後要清掉。
+
+每個指令都設了 `integration_types: [0]`（只能安裝到伺服器）。`contexts` 是 `[0]`（只在伺服器裡），`/help` 與 `/profile` 是 `[0, 1]`（也能在與 bot 的私訊裡用）。這兩個欄位只對全域指令有作用。成功時只印出指令名稱，`--clear-guild` 印 `Guild commands cleared`；失敗時印 HTTP status 與 Discord 回應的開頭；參數打錯時印出用法並以 1 結束，不送出任何請求。都不印 token。
+
 ## 部署測試環境
 
-把公開版部署到 Cloudflare 的測試環境，並觀察 Gateway 連線的穩定度。完整步驟與觀察紀錄表在 [docs/2026-12-09-public-phase2-checklist.md](docs/2026-12-09-public-phase2-checklist.md)；這裡只說明流程與要注意的地方。
+測試環境的網址是 `https://game-beta.camel0311.dev`，是設定在 `wrangler.jsonc` 的 `routes` 的 Workers Custom Domain。設了 `routes` 之後，workers.dev 網址不再提供服務。第一次部署與 Gateway 觀察照 [docs/2026-12-09-public-phase2-checklist.md](docs/2026-12-09-public-phase2-checklist.md) 的第二部分，網址換成測試網域；封測的完整步驟（DNS 檢查、Access、全域指令、觀察表與通過標準）在 [docs/2026-12-10-public-phase3-beta-checklist.md](docs/2026-12-10-public-phase3-beta-checklist.md)。這裡只說明流程與要注意的地方。
 
-- 指令都在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。部署、登入、建立 D1、設定 secret 都由擁有者執行或在場時執行。
-- 先登入並建立資料庫：`npx wrangler login`、`npx wrangler d1 create quiz-rooms`，把輸出的 `database_id` 填進 `wrangler.jsonc`，再 `npx wrangler d1 migrations apply quiz-rooms --remote`。
+- 指令都在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。部署、登入、建立 D1、設定 secret、Custom Domain 與 Access 都由擁有者執行或在場時執行。
+- 先登入並建立資料庫：`npx wrangler login`、`npx wrangler d1 create quiz-rooms`，把輸出的 `database_id` 填進 `wrangler.jsonc`，再 `npx wrangler d1 migrations apply quiz-rooms --remote`（wrangler 會先列出要套用的 migration 並詢問是否繼續）。
 - 設定三個 secret：`npx wrangler secret put DISCORD_TOKEN`、`DISCORD_PUBLIC_KEY`、`DISCORD_APP_ID`。值在提示出現後自己貼，不要放在指令列或對話。不設 `DEV_MODE`，所以部署環境沒有 `/dev/*` 路徑。
-- `npx wrangler deploy` 之後，把 `https://discord-quiz-games.<子網域>.workers.dev/interactions` 填進測試 application 的 Interactions Endpoint URL，再執行 `node tools/register_commands.mjs`。
+- 第一次部署前，先確認 `game-beta.camel0311.dev` 沒有 CNAME（已經有 CNAME 的主機名稱建不了 Custom Domain）：`cf dns records list --zone camel0311.dev --name game-beta.camel0311.dev`。`npx wrangler deploy` 第一次會建立 Custom Domain、它的 DNS 紀錄與憑證。
+- 部署之後，把 `https://game-beta.camel0311.dev/interactions` 填進測試 application 的 Interactions Endpoint URL，再執行 `node tools/register_commands.mjs`（註冊在測試伺服器）。邀請朋友之前改成全域指令，見「公開版的 Discord 指令」。
 - 部署後確認 `/dev/rooms` 與 `/universities/answers.json` 都回 404，再在測試伺服器試玩一場。
 - Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log，並存成檔案（`| Tee-Object -FilePath <路徑>`）。部署之後不要再同時跑本機 Worker 連同一個測試 application，否則 Gateway 會有兩條連線。Gateway 印的 JSON 行有 `connect`、`ready`、`resumed`、`reconnect`、`close` 等 event，另外每次 alarm（約每 15 秒）一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`（沒連線時也會印），不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`，之後不再有統計行。Gateway 每 5 分鐘對一次帳，問每個頻道的房間是否還開著，拿掉沒有房間的頻道時印 `{"gateway":<shard>,"event":"reconcile","dropped":N,"kept":N}`。每個 shard 每個 UTC 日最多 Identify `floor(300 / shard 數)` 次（Resume 不算），用完時印 `{"gateway":<shard>,"event":"identify-cap","count":N}` 與 `[gateway] daily identify cap reached; waiting until <時間>`，這個 shard 停到下一個 UTC 日才重連。看到這行要擁有者處理，先查是什麼造成反覆 Identify（例如 token 失效或連續的 invalid session）。tail 輸出是多行縮排的 JSON，log 內容在 `logs[].message` 裡，整理方式見 checklist。房間閒置 30 分鐘或存活 12 小時就結束，Gateway 會跟著關閉，所以觀察要保持房間活動或分段進行。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
+- `wrangler.jsonc` 的 `observability.enabled` 是 false：Cloudflare 不保存 Workers Logs，log 只能用 `wrangler tail` 即時看（隱私權政策寫明錯誤紀錄不保存）。tail 的存檔裡有伺服器、頻道與訊息的 ID，整理完數字就刪除（封測 checklist 第 1 項）。
+- 3b 的 `env.production` 要寫自己的 `routes`，因為 `routes` 會被環境繼承，不寫就會用到測試網域。
 
 ## 管理頁
 
-擁有者看房間、封鎖名單與用量的頁面，網址是 `https://<Worker 網址>/admin/`（`/admin` 會轉到 `/admin/`）。頁面分四塊：
+擁有者看房間、封鎖名單與用量的頁面，網址是 `https://<Worker 網址>/admin/`（測試環境是 `https://game-beta.camel0311.dev/admin/`；`/admin` 會轉到 `/admin/`）。頁面分四塊：
 
 - 開著的房間：每個房間的伺服器、頻道、遊戲與觀眾數，可以強制結束。強制結束時觀眾會立刻斷線，成績照常貼到 Discord。
 - 封鎖名單：封鎖或解除封鎖伺服器與使用者。被封鎖的伺服器不列在大廳，勾選「也不能開場」時也不能 `/start`。被封鎖的使用者不能開場，也不能主持。ID 要是 17 到 20 位數字，原因最多 200 字。
@@ -523,6 +553,26 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 
 存取方式：
 
-- 頁面在 Cloudflare Access 後面，要先設好 Access（Task 12），並在 `wrangler.jsonc` 的 `vars` 填 `ACCESS_TEAM_DOMAIN`（`https://<team>.cloudflareaccess.com`，結尾不加 `/`）與 `ACCESS_AUD`（Access application 的 AUD tag）。兩個值有一個是空的，`/admin` 就一律回 404。
+- 頁面在 Cloudflare Access 後面，要先設好 Access（封測 checklist 第 2 項），並在 `wrangler.jsonc` 的 `vars` 填 `ACCESS_TEAM_DOMAIN`（`https://<team>.cloudflareaccess.com`，結尾不加 `/`）與 `ACCESS_AUD`（Access application 的 AUD tag）。兩個值有一個是空的，`/admin` 就一律回 404。
 - Worker 自己再檢查每個請求的 Access token（`Cf-Access-Jwt-Assertion` header）：簽章、`aud`、`iss` 與有效時間。沒有 token 或 token 不對時，回應和不存在的頁面一樣是 404，所以看不到頁面時回 404 是正常的，先確認 Access 登入的是擁有者的帳號。
 - Discord ID 只出現在這個頁面上，Worker 不把它寫進 log。`wrangler tail` 與 `wrangler dev` 會列出每個請求的網址，所以頁面送出的請求只把 ID 放在 JSON body，不放在網址（例如解除封鎖是 `POST /admin/api/blocklist/users/remove`，body 是 `{"userId":"<ID>"}`）。和管理頁有關的 log：每次變更一行，例如 `{"admin":"end-room"}`（其他是 `block-guild`、`unblock-guild`、`block-user`、`unblock-user`）；token 檢查沒通過時一行 `[admin] access denied` 加上原因代號（例如 `missing`、`exp`、`aud`），不含 token 與 email。
+
+## 封鎖名單
+
+服務擁有者的封鎖名單在管理頁 `/admin/` 的「封鎖名單」區塊維護，操作方式與限制見上面「管理頁」一節。
+
+- 封鎖伺服器：不列在大廳；勾選「也不能開場」時，這個伺服器不能 `/start`。
+- 封鎖使用者：不能 `/start`，也不能用 `/end`、`/game`、`/host`。
+- 解除封鎖：管理頁的按鈕會先跳確認，再送 `POST /admin/api/blocklist/guilds/remove`（body 是 `{"guildId":"<ID>"}`）或 `POST /admin/api/blocklist/users/remove`（body 是 `{"userId":"<ID>"}`）。ID 只放在 JSON body，不放在網址。
+- 封鎖名單的紀錄不會因為 `/profile delete` 或 bot 被移出伺服器而刪除，保存到擁有者解除為止。
+
+## 資料保存與刪除
+
+完整內容是隱私權政策：檔案在 `games/about/privacy.html`，測試環境的網址是 `https://game-beta.camel0311.dev/about/privacy`（`/about/privacy.html` 會轉到這裡）。改了資料的保存方式，要一起改這一頁。重點：
+
+- 分數：依伺服器與遊戲保存，到伺服器管理員 `/reset`、玩家 `/profile delete`，或 bot 被移出伺服器為止。
+- 房間紀錄（房間碼、伺服器、頻道、開場者的 Discord 使用者 ID、開始與結束時間）永久保存，用在管理頁的房間歷史與追查問題。只有 bot 被移出伺服器時才刪除；`/profile delete` 會把那位玩家的 ID 從房間紀錄拿掉，紀錄本身留著。
+- 進行中的房間在結束時刪除，只留下成績摘要（每個遊戲的解鎖數與前十名的名稱，沒有使用者 ID），保存到同一個頻道開了新房間，或 bot 被移出伺服器。
+- `/profile delete` 在伺服器或與 bot 的私訊裡都能用。
+- bot 被移出伺服器時，刪除這個伺服器的分數、設定、房間紀錄與成績摘要；沒有房間在進行時 bot 不連 Discord，所以要等下次連線才會發現並刪除。
+- 錯誤紀錄不保存：`wrangler.jsonc` 的 `observability.enabled` 是 false，只能用 `wrangler tail` 即時看。

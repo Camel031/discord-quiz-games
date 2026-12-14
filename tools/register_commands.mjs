@@ -1,14 +1,27 @@
-// Register the slash commands in one test guild.
-// Usage: node tools/register_commands.mjs
-// Reads DISCORD_APP_ID, DISCORD_TOKEN and DISCORD_GUILD_ID from .dev.vars at the repository root.
+// Register the slash commands with Discord.
+// Usage:
+//   node tools/register_commands.mjs                in the test guild DISCORD_GUILD_ID (takes effect at once)
+//   node tools/register_commands.mjs --global       as global commands, in every server with the bot
+//   node tools/register_commands.mjs --clear-guild  remove the test guild's own commands (an empty list),
+//                                                   so a guild with the global ones does not list each twice
+// Reads DISCORD_APP_ID, DISCORD_TOKEN and, except with --global, DISCORD_GUILD_ID from .dev.vars at
+// the repository root.
 import { readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { COMMANDS } from '../worker/commands.js';
 import { API_BASE, USER_AGENT } from '../worker/discord.js';
 
-const REQUIRED = ['DISCORD_APP_ID', 'DISCORD_TOKEN', 'DISCORD_GUILD_ID'];
+const USAGE = 'Usage: node tools/register_commands.mjs [--global | --clear-guild]';
 const DEFAULT_DEV_VARS = join(dirname(fileURLToPath(import.meta.url)), '..', '.dev.vars');
+
+// No argument registers in the test guild; otherwise exactly one of the two flags. Anything else
+// is null, so a mistyped flag never falls back to a registration.
+function parseMode(args) {
+  if (args.length === 0) return 'guild';
+  if (args.length === 1 && (args[0] === '--global' || args[0] === '--clear-guild')) return args[0].slice(2);
+  return null;
+}
 
 // One KEY=VALUE per line. Blank lines, lines starting with # and lines without
 // "=" are ignored. Split on the first "=", so a value may contain "=". Values
@@ -25,9 +38,11 @@ export function parseDevVars(text) {
   return vars;
 }
 
+// A bulk overwrite: the commands of guildId, or the application's global commands when guildId is null.
 export function buildRegisterRequest({ appId, guildId, token, commands }) {
+  const scope = guildId === null ? '' : `/guilds/${guildId}`;
   return {
-    url: `${API_BASE}/applications/${appId}/guilds/${guildId}/commands`,
+    url: `${API_BASE}/applications/${appId}${scope}/commands`,
     init: {
       method: 'PUT',
       headers: {
@@ -40,7 +55,18 @@ export function buildRegisterRequest({ appId, guildId, token, commands }) {
   };
 }
 
-export async function run({ devVarsPath = DEFAULT_DEV_VARS, fetchImpl = fetch, out = console.log, err = console.error } = {}) {
+export async function run({
+  args = [],
+  devVarsPath = DEFAULT_DEV_VARS,
+  fetchImpl = fetch,
+  out = console.log,
+  err = console.error,
+} = {}) {
+  const mode = parseMode(args);
+  if (mode === null) {
+    err(USAGE);
+    return 1;
+  }
   let vars;
   try {
     vars = parseDevVars(readFileSync(devVarsPath, 'utf8'));
@@ -48,16 +74,17 @@ export async function run({ devVarsPath = DEFAULT_DEV_VARS, fetchImpl = fetch, o
     err(`Cannot read .dev.vars (${e.code ?? 'error'})`);
     return 1;
   }
-  const missing = REQUIRED.filter((k) => !vars[k]);
+  const required = ['DISCORD_APP_ID', 'DISCORD_TOKEN', ...(mode === 'global' ? [] : ['DISCORD_GUILD_ID'])];
+  const missing = required.filter((k) => !vars[k]);
   if (missing.length > 0) {
     err(`Missing in .dev.vars: ${missing.join(', ')}`);
     return 1;
   }
   const { url, init } = buildRegisterRequest({
     appId: vars.DISCORD_APP_ID,
-    guildId: vars.DISCORD_GUILD_ID,
+    guildId: mode === 'global' ? null : vars.DISCORD_GUILD_ID,
     token: vars.DISCORD_TOKEN,
-    commands: COMMANDS,
+    commands: mode === 'clear-guild' ? [] : COMMANDS,
   });
   let res;
   try {
@@ -71,7 +98,8 @@ export async function run({ devVarsPath = DEFAULT_DEV_VARS, fetchImpl = fetch, o
     err(`Discord returned HTTP ${res.status}${body ? `: ${body}` : ''}`);
     return 1;
   }
-  out(`Registered ${COMMANDS.length} commands: ${COMMANDS.map((c) => c.name).join(', ')}`);
+  if (mode === 'clear-guild') out('Guild commands cleared');
+  else out(`Registered ${COMMANDS.length} ${mode} commands: ${COMMANDS.map((c) => c.name).join(', ')}`);
   return 0;
 }
 
@@ -90,5 +118,5 @@ export function isMainModule(metaUrl, argv1) {
 }
 
 if (isMainModule(import.meta.url, process.argv[1])) {
-  process.exitCode = await run();
+  process.exitCode = await run({ args: process.argv.slice(2) });
 }
