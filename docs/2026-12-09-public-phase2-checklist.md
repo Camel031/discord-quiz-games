@@ -11,7 +11,7 @@
 
 ## 第一部分：本機接上測試 application 的檢查
 
-設定步驟不在這裡重複，請照 README 的「接上測試用 Discord application」做到 `node tools/register_commands.mjs` 成功，並照「本機試玩公開房間」的方式啟動 `wrangler dev` 與 cloudflared。下表在測試伺服器裡逐項操作。
+設定步驟不在這裡重複，請照 README 的「接上測試用 Discord application」做到 `node tools/register_commands.mjs` 成功，並照「本機試玩公開房間」的方式啟動 `wrangler dev` 與 cloudflared。含第三階段 `routes` 設定的版本，`wrangler dev` 要加 `--infer-origin-from-routes=false`（README 的指令已經加上），否則觀眾與主持人網址會指向測試網域。下表在測試伺服器裡逐項操作。
 
 `.dev.vars` 有 `DISCORD_TOKEN` 時，Worker 的 `/dev/*` 路徑會自動關閉（一律回 404，`DEV_MODE=1` 也一樣），避免 cloudflared 把帶著真 token 的開發路徑開到公開網址。所以這一部分不能用 `tools/cf_replay.mjs` 或 `POST /dev/rooms` 開房間，一律用 `/start`。
 
@@ -33,13 +33,15 @@
 
 1. 在測試伺服器對每個本機房間下 `/end`。
 2. 停掉 `wrangler dev` 與 cloudflared（用 PID 結束，確認沒有殘留的 `workerd`）。
-3. 再進第二部分部署，並把 Interactions Endpoint URL 換成 workers.dev 的網址。
+3. 再進第二部分部署，並把 Interactions Endpoint URL 換成 workers.dev 的網址（第三階段起是 `https://game-beta.camel0311.dev/interactions`，見第二部分開頭）。
 
 注意：`.dev.vars` 裡的 `DISCORD_TOKEN` 不是空字串時，本機 Worker 也會連 Gateway。本機 Worker 與部署後的 Worker 同時對同一個測試 application 運作，會開出兩條 Gateway 連線，同一個頻道的訊息被處理兩次，Gateway 觀察的數字也會失真。所以部署之後不要再啟動本機 Worker；要再試本機，先 `/end` 部署端的房間並把 Interactions Endpoint URL 換回去。
 
 ## 第二部分：部署到 Cloudflare
 
 以下指令在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。第二部分的本機測試（`npx vitest run` 等）不需要上面的 secret。
+
+第三階段起 `wrangler.jsonc` 設了 Custom Domain：部署後 workers.dev 網址不再提供服務，Worker 的網址是 `https://game-beta.camel0311.dev`。這一部分（含 Gateway 觀察）改在測試網域進行，下面的 `https://discord-quiz-games.<子網域>.workers.dev` 一律換成 `https://game-beta.camel0311.dev`。第一次部署前先照 [第三階段封測 checklist](2026-12-10-public-phase3-beta-checklist.md) 第 1 項檢查 DNS，兩份文件的順序也寫在那裡。
 
 ### 1. 登入與資料庫
 
@@ -84,7 +86,7 @@ npx wrangler secret put DISCORD_APP_ID
    npx wrangler deploy
    ```
 
-   輸出會印出 Worker 網址 `https://discord-quiz-games.<子網域>.workers.dev`。
+   輸出會印出 Worker 網址 `https://discord-quiz-games.<子網域>.workers.dev`（設了 Custom Domain 之後是 `https://game-beta.camel0311.dev`，見第二部分開頭）。
 2. 到 Developer Portal 的 General Information 頁，把 `https://discord-quiz-games.<子網域>.workers.dev/interactions` 填進測試 application 的 Interactions Endpoint URL 並存檔（原本指向 cloudflared 的網址換掉）。
 3. 註冊指令（讀本機 `.dev.vars` 的 `DISCORD_APP_ID`、`DISCORD_TOKEN`、`DISCORD_GUILD_ID`）：
 
@@ -135,6 +137,7 @@ npx wrangler secret put DISCORD_APP_ID
   ```
 
 - 觀察期間電腦不要睡眠，tail 要一直開著。tail 中斷的那段時間沒有紀錄，重新啟動後，把中斷與恢復的時間記在紀錄表，該時段不列入統計。
+- 存檔裡有伺服器、頻道與訊息的 ID，也可能有連線的 IP 位址（隱私權政策的「錯誤紀錄」一段），整理完數字就刪除，做法同第三階段封測 checklist 第 1 項。
 
 存檔格式（讀 wrangler 的 `wrangler-dist/cli.js` 確認）：`--format json` 對每個 tail 事件印一個縮排 4 格的多行 JSON 物件，不是一個事件一行；Worker 的 `console.log` 內容放在該物件的 `logs[].message`（陣列）裡，是字串，所以檔案裡看到的是跳脫過的 `\"event\":\"close\"`，直接搜尋 `"event":"close"` 找不到。Windows PowerShell 5.1 的 `Tee-Object` 會寫成 UTF-16，下面的 snippet 可以直接讀；不要用 WSL 的 grep 讀這個檔案。
 

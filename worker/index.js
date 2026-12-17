@@ -1,13 +1,20 @@
+import { handleAdmin, isAdminPath, isAdminSpelling, missingPage } from './admin.js';
+import { CLIENT_HEADER, clientKey } from './clientkey.js';
 import { handleInteraction } from './interactions.js';
+import { purgeExpired } from './privacy.js';
 import { closeRoom, findOpenRoom, openRoom, roomName } from './registry.js';
 
 export { RoomDO } from './room.js';
 export { GatewayDO } from './gateway.js';
+export { ConnectionsDO } from './connections.js';
 
-// Keep in step with run_worker_first in wrangler.jsonc.
+// Keep in step with run_worker_first in wrangler.jsonc. Its admin entries ("/admin", "/admin/*",
+// "/admin.html", "/*%*", "//*") are left out: route() answers the admin paths and their other
+// spellings first (admin.js), and any other path with "%" or "//" goes on to the static assets.
 const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
 
 const CODE_RE = /^[a-z0-9]{10}$/;
+const OBJECT_ID_RE = /^[0-9a-f]{64}$/;
 const ROOM_GONE = 4004; // WebSocket close code: the room ended or does not exist
 const ROOM_PAGE = /^\/r\/([^/]+)$/;
 const ROOM_SOCKET = /^\/ws\/([^/]+)$/;
@@ -58,6 +65,15 @@ async function roomPage(request, env, code) {
   return res;
 }
 
+// The request for a Room DO, with the client key this Worker computed in place of any the browser sent.
+async function withClientKey(request) {
+  const headers = new Headers(request.headers);
+  const key = await clientKey(request);
+  if (key === null) headers.delete(CLIENT_HEADER);
+  else headers.set(CLIENT_HEADER, key);
+  return new Request(request, { headers });
+}
+
 async function roomSocket(request, env, code) {
   if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
     return new Response('Expected a WebSocket upgrade', { status: 426 });
@@ -67,7 +83,7 @@ async function roomSocket(request, env, code) {
   }
   if (!CODE_RE.test(code)) return notFound();
   const room = await findOpenRoom(env.DB, code);
-  if (room) return roomStub(env, room).fetch(request);
+  if (room) return roomStub(env, room).fetch(await withClientKey(request));
   // A page that missed the ended message would only see an HTTP error as close 1006 and keep
   // retrying; close 4004, as the Room DO does, tells it the room is gone for good.
   const pair = new WebSocketPair();
@@ -80,8 +96,15 @@ async function roomSocket(request, env, code) {
 async function festivalImage(request, env, id) {
   const url = new URL(request.url);
   const code = url.searchParams.get('room') ?? '';
-  const room = CODE_RE.test(code) ? await findOpenRoom(env.DB, code) : null;
-  if (!room || !(await roomStub(env, room).canShowImage('festivals', id))) return notFound();
+  const objectId = url.searchParams.get('r') ?? '';
+  if (!CODE_RE.test(code) || !OBJECT_ID_RE.test(objectId)) return notFound();
+  let stub;
+  try {
+    stub = env.ROOM.get(env.ROOM.idFromString(objectId));
+  } catch {
+    return notFound(); // not an ID of this namespace
+  }
+  if (!(await stub.canShowImage(code, 'festivals', id))) return notFound();
   const image = await env.ASSETS.fetch(new URL(url.pathname, url));
   if (!image.ok) return notFound();
   const res = new Response(image.body, image);
@@ -135,6 +158,9 @@ async function devRoutes(request, env) {
 
 async function route(request, env, ctx) {
   const { pathname } = new URL(request.url);
+  // Before any other route, for every method: nothing of the admin page without the owner's token.
+  if (isAdminPath(pathname)) return handleAdmin(request, env);
+  if (isAdminSpelling(pathname)) return missingPage(request, env);
   if (request.method === 'GET') {
     const page = pathname.match(ROOM_PAGE);
     if (page) return roomPage(request, env, page[1]);
@@ -154,5 +180,12 @@ async function route(request, env, ctx) {
 export default {
   async fetch(request, env, ctx) {
     return withFrameHeaders(await route(request, env, ctx));
+  },
+
+  // The daily Cron Trigger (triggers.crons in wrangler.jsonc).
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(
+      purgeExpired(env.DB, Date.now()).catch((err) => console.error(`daily purge failed: ${err?.message ?? err}`)),
+    );
   },
 };

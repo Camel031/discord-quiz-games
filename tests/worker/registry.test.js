@@ -1,9 +1,12 @@
 import { env } from 'cloudflare:workers';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { MAX_ROOMS_TOTAL } from '../../worker/limits.js';
 import {
   closeRoom,
+  countRoomsSince,
   findOpenRoom,
   hashSecret,
+  listAllOpenRooms,
   newHostSecret,
   newRoomCode,
   openRoom,
@@ -93,5 +96,38 @@ describe('room registry', () => {
     }
     await env.DB.batch(inserts);
     expect(await open('gx', 'c1')).toEqual({ full: 'total' });
+  });
+
+  it('every open room is listed, even past the total limit', async () => {
+    // Starts at the same moment can pass the limit, since openRoom counts before it inserts.
+    const codes = Array.from({ length: MAX_ROOMS_TOTAL + 2 }, (_, i) => `over${i}`);
+    const insert = env.DB.prepare(
+      'INSERT INTO rooms (code, guild_id, channel_id, host_user_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    await env.DB.batch([
+      ...codes.map((code, i) => insert.bind(code, `guild-${code}`, 'c', 'u', 1000 + i, null)),
+      insert.bind('over-ended', 'guild-over-ended', 'c', 'u', 1000, 2000),
+    ]);
+    try {
+      expect((await listAllOpenRooms(env.DB)).map((room) => room.code)).toEqual(codes);
+    } finally {
+      await env.DB.prepare("DELETE FROM rooms WHERE code LIKE 'over%'").run();
+    }
+  });
+
+  it('the rooms opened today are counted from an index, since rooms are kept for good', async () => {
+    const insert = env.DB.prepare(
+      'INSERT INTO rooms (code, guild_id, channel_id, host_user_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)',
+    );
+    await env.DB.batch([
+      insert.bind('old', 'g-old', 'c', 'u', 1000, 2000),
+      insert.bind('today', 'g-today', 'c', 'u', 5000, 6000),
+      insert.bind('now', 'g-now', 'c', 'u', 7000, null),
+    ]);
+    expect(await countRoomsSince(env.DB, 5000)).toBe(2);
+    const { results } = await env.DB.prepare('EXPLAIN QUERY PLAN SELECT COUNT(*) AS n FROM rooms WHERE created_at >= ?')
+      .bind(5000)
+      .all();
+    expect(results.map((row) => row.detail).join('\n')).toContain('USING COVERING INDEX rooms_created');
   });
 });

@@ -20,6 +20,18 @@ test('refused calls do not count into the window', () => {
   assert.equal(limiter.allow('p', 102), false);
 });
 
+test('prune forgets the keys whose window has passed and keeps the rest', () => {
+  const limiter = createWindowLimiter({ limit: 1, windowMs: 1000 });
+  assert.equal(limiter.allow('a', 0), true);
+  assert.equal(limiter.allow('b', 500), true);
+  assert.equal(limiter.prune(999), 2);
+  assert.equal(limiter.prune(1000), 1);
+  // b keeps its window: it is still refused until 1500.
+  assert.equal(limiter.allow('b', 1200), false);
+  assert.equal(limiter.prune(1500), 0);
+  assert.equal(limiter.allow('a', 1500), true);
+});
+
 test('keys do not affect each other', () => {
   const limiter = createWindowLimiter({ limit: 1, windowMs: 1000 });
   assert.equal(limiter.allow('a', 0), true);

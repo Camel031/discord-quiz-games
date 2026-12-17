@@ -1,0 +1,123 @@
+/** Per-server score totals in D1 (tables in migrations/0002_scores.sql). */
+
+const UPSERT = `INSERT INTO scores (guild_id, game, user_id, name, points, correct, attempts, repeats, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT (guild_id, game, user_id) DO UPDATE SET
+  name = excluded.name,
+  points = points + excluded.points,
+  correct = correct + excluded.correct,
+  attempts = attempts + excluded.attempts,
+  repeats = repeats + excluded.repeats,
+  updated_at = excluded.updated_at`;
+
+const ROW_COLUMNS = 'user_id, name, points, correct, attempts, repeats';
+
+const toRow = (r) => ({
+  userId: r.user_id,
+  name: r.name,
+  points: r.points,
+  correct: r.correct,
+  attempts: r.attempts,
+  repeats: r.repeats,
+});
+
+/**
+ * Add one flush of a room's tally ({ <game>: { <userId>: stats } }) to the stored totals.
+ * The flush marker and every score row go in one batch (one transaction), so a flush
+ * lands entirely or not at all. Returns 'duplicate' when this (roomCode, seq) was already applied.
+ */
+export async function applyScoreBatch(db, { roomCode, guildId, seq, games, now }) {
+  const upserts = [];
+  for (const [game, players] of Object.entries(games)) {
+    for (const [userId, s] of Object.entries(players)) {
+      upserts.push(
+        db.prepare(UPSERT).bind(guildId, game, userId, s.name, s.points, s.correct, s.attempts, s.repeats, now),
+      );
+    }
+  }
+  if (upserts.length === 0) return 'applied';
+  const marker = db
+    .prepare('INSERT INTO score_flushes (room_code, seq, applied_at) VALUES (?, ?, ?)')
+    .bind(roomCode, seq, now);
+  try {
+    await db.batch([marker, ...upserts]);
+  } catch (err) {
+    const seen = await db
+      .prepare('SELECT 1 AS found FROM score_flushes WHERE room_code = ? AND seq = ?')
+      .bind(roomCode, seq)
+      .first();
+    if (seen) return 'duplicate';
+    throw err;
+  }
+  return 'applied';
+}
+
+async function queryRows(db, sql, ...args) {
+  const { results } = await db.prepare(sql).bind(...args).all();
+  return results.map(toRow);
+}
+
+/** Best players of one game in one server, in the order of scores.py's _rank. */
+export function topScores(db, guildId, game, n) {
+  return queryRows(
+    db,
+    `SELECT ${ROW_COLUMNS} FROM scores WHERE guild_id = ? AND game = ? AND points > 0
+     ORDER BY points DESC, correct DESC, attempts ASC, user_id LIMIT ?`,
+    guildId,
+    game,
+    n,
+  );
+}
+
+/** Players who most often guessed something already unlocked. */
+export function topRepeatScores(db, guildId, game, n) {
+  return queryRows(
+    db,
+    `SELECT ${ROW_COLUMNS} FROM scores WHERE guild_id = ? AND game = ? AND repeats > 0
+     ORDER BY repeats DESC, user_id LIMIT ?`,
+    guildId,
+    game,
+    n,
+  );
+}
+
+/** Totals over all games; the name comes from the most recently updated row (SQLite bare column with MAX). */
+export function topAllScores(db, guildId, n) {
+  return queryRows(
+    db,
+    `SELECT user_id, name, MAX(updated_at) AS last_update,
+       SUM(points) AS points, SUM(correct) AS correct, SUM(attempts) AS attempts, SUM(repeats) AS repeats
+     FROM scores WHERE guild_id = ? GROUP BY user_id HAVING SUM(points) > 0
+     ORDER BY points DESC, correct DESC, attempts ASC, user_id LIMIT ?`,
+    guildId,
+    n,
+  );
+}
+
+/** Delete one game's scores in a server, or every game's when game is null. Returns the rows deleted. */
+export async function resetScores(db, guildId, game = null) {
+  const stmt =
+    game === null
+      ? db.prepare('DELETE FROM scores WHERE guild_id = ?').bind(guildId)
+      : db.prepare('DELETE FROM scores WHERE guild_id = ? AND game = ?').bind(guildId, game);
+  return (await stmt.run()).meta.changes;
+}
+
+export async function deleteUserScores(db, userId) {
+  await db.prepare('DELETE FROM scores WHERE user_id = ?').bind(userId).run();
+}
+
+export async function deleteGuildScores(db, guildId) {
+  await db.prepare('DELETE FROM scores WHERE guild_id = ?').bind(guildId).run();
+}
+
+/** Every server that has scores. */
+export async function listScoreGuildIds(db) {
+  const { results } = await db.prepare('SELECT DISTINCT guild_id FROM scores').all();
+  return results.map((row) => row.guild_id);
+}
+
+/** Forget flush markers applied before the given time. */
+export async function purgeScoreFlushes(db, before) {
+  await db.prepare('DELETE FROM score_flushes WHERE applied_at < ?').bind(before).run();
+}

@@ -1,11 +1,18 @@
 import { DurableObject } from 'cloudflare:workers';
 import { createLocalRoom } from '../games/shared/localroom.js';
 import { handleChat } from './chat.js';
+import { CLIENT_HEADER } from './clientkey.js';
 import { devRecorder, getDiscord } from './discord.js';
 import { GAMES, GAME_KEYS, gameByKey } from './games.js';
 import { shardOf } from './gatewaycore.js';
 import {
+  ALARM_RETRY_BASE_MS,
+  ALARM_RETRY_MAX_MS,
+  CLIENT_MESSAGE_LIMIT,
+  CLIENT_MESSAGE_WINDOW_MS,
+  HELLO_TIMEOUT_MS,
   HOST_COMMANDS_PER_SECOND,
+  HOST_MESSAGE_LIMIT,
   IDLE_MS,
   LIFETIME_MS,
   MAX_VIEWERS_PER_ROOM,
@@ -13,14 +20,19 @@ import {
   PLAYER_MESSAGE_WINDOW_MS,
   REACTION_BLOCK_MS,
   RECENT_MESSAGE_IDS,
+  RECONCILE_MS,
   RESYNC_MIN_MS,
 } from './limits.js';
 import { parseClientMessage, snapshotMessage } from './protocol.js';
 import { createWindowLimiter } from './ratelimit.js';
 import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady } from './reactions.js';
-import { closeRoom, hashSecret, newHostSecret } from './registry.js';
+import { closeRoom, findOpenRoom, hashSecret, newHostSecret, roomName } from './registry.js';
 import { loadRoom, saveRoom } from './roomstore.js';
-import { recordGuess, topPlayers } from './tally.js';
+import {
+  batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
+} from './scorebuffer.js';
+import { applyScoreBatch } from './scores.js';
+import { dropFromTally, recordGuess, topPlayers } from './tally.js';
 import { FINAL_STANDINGS, leaderboardText, roomSummaryMessages } from './texts.js';
 
 const HOST_NAME = '主持人';
@@ -33,10 +45,15 @@ const SUMMARY_TOP = 10;
 const ROOM_FULL = 4001;
 const BAD_HOST = 4003;
 const ROOM_GONE = 4004;
+const TOO_MANY = 4029;
 const POLICY = 1008;
 
 // Every stored part of an open room; summary exists only once it has ended.
-const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions'];
+const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores'];
+// Host actions after which the scores are written at once (design 10.1: switching games, finishing one).
+const SCORE_WRITE_ACTIONS = ['switch', 'finish'];
+// An ending room writes its scores in at most this many batches (an inflight one, then pending).
+const END_FLUSH_ATTEMPTS = 3;
 // Recorder calls whose first argument is a channel ID.
 const CHANNEL_METHODS = ['addReaction', 'postMessage'];
 
@@ -49,6 +66,9 @@ const encoder = new TextEncoder();
 // The summary goes to every viewer and is stored, so its rows keep only what the end text and the
 // page show; Discord user IDs stay in the tally.
 const summaryRow = ({ name, points, correct, attempts }) => ({ name, points, correct, attempts });
+
+// How long a room waits before it tries its end again, after the given number of failures.
+const endRetryDelay = (failures) => Math.min(ALARM_RETRY_BASE_MS * 2 ** (failures - 1), ALARM_RETRY_MAX_MS);
 
 function closeSocket(ws, code, reason) {
   try {
@@ -71,14 +91,20 @@ const sendJson = (ws, message) => sendText(ws, JSON.stringify(message));
 /**
  * One public room, named roomName(guildId, channelId). It wraps a LocalRoom, talks to browsers
  * over hibernatable WebSockets and keeps everything in ctx.storage.kv, so an evicted object
- * comes back as the same room. Only the rate limiters live in memory alone.
+ * comes back as the same room. Only the rate limiters and the released connection ids live in
+ * memory alone.
  */
 export class RoomDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.chatLimiter = createWindowLimiter({ limit: PLAYER_MESSAGE_LIMIT, windowMs: PLAYER_MESSAGE_WINDOW_MS });
     this.hostLimiter = createWindowLimiter({ limit: HOST_COMMANDS_PER_SECOND, windowMs: 1000 });
+    this.messageLimiter = createWindowLimiter({ limit: CLIENT_MESSAGE_LIMIT, windowMs: CLIENT_MESSAGE_WINDOW_MS });
+    // A host page that proved its secret (Ruling T9-2).
+    this.hostMessageLimiter = createWindowLimiter({ limit: HOST_MESSAGE_LIMIT, windowMs: CLIENT_MESSAGE_WINDOW_MS });
+    this.released = new Set(); // ids of the connections the counter no longer counts
     this.ending = null; // the end() in progress, if any
+    this.scoreWrite = null; // the score write in progress, if any; it resolves to its error or null
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
     ctx.blockConcurrencyWhile(async () => this.#load());
   }
@@ -90,11 +116,19 @@ export class RoomDO extends DurableObject {
     this.recent = record?.recent ?? [];
     this.announced = record?.announced ?? [];
     this.reactions = record?.reactions ?? null;
+    // Also kept by a half-ended room, which still has to write it.
+    this.scores = record?.scores ?? newScoreBuffer();
     this.summary = record?.summary ?? null;
+    // An inflight batch at load time is a write a restart cut off; it goes out at the next alarm.
+    if (this.scores.inflight !== null && this.scores.retryAt === null) this.scores.retryAt = Date.now();
     this.room = null; // non-null exactly while the room is open
+    this.visibleImages = new Set(); // festival item IDs whose image may be served
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
       this.room = this.#buildRoom(record.room.current);
       this.room.restore(record.room);
+      const { found, revealed, missed } = this.room.exportState().games.festivals;
+      for (const [id] of found) this.visibleImages.add(id);
+      if (revealed) for (const item of missed) this.visibleImages.add(item.id);
     }
   }
 
@@ -112,13 +146,19 @@ export class RoomDO extends DurableObject {
     return room;
   }
 
-  // Band images are served by the worker only after it asks this room (canShowImage).
+  // Band images are served by the worker only after it asks this room (canShowImage); the room
+  // object id in the URL lets the worker reach this room without a D1 lookup.
   #revealItem(key, item) {
     if (key !== 'festivals' || !item.image) return item;
-    return { ...item, image: `img/${item.id}.webp?room=${this.meta.code}` };
+    return { ...item, image: `img/${item.id}.webp?room=${this.meta.code}&r=${this.ctx.id.toString()}` };
   }
 
   #onRoomEvent(event) {
+    if (event.game === 'festivals') {
+      if (event.kind === 'found') this.visibleImages.add(event.entry.item.id);
+      else if (event.kind === 'reveal') for (const item of event.missed) this.visibleImages.add(item.id);
+      else if (event.kind === 'reset') this.visibleImages.clear();
+    }
     if (event.kind === 'reset') this.announced = this.announced.filter((key) => key !== event.game);
     this.#broadcast(event);
   }
@@ -138,8 +178,23 @@ export class RoomDO extends DurableObject {
     saveRoom(this.ctx.storage.kv, record);
   }
 
+  // getWebSockets() also lists closed sockets: one the room closed until the browser answers, which
+  // it may never do, and one the browser closed until webSocketClose has finished. Only #announceEnd
+  // needs those too.
+  #openSockets() {
+    return this.ctx.getWebSockets().filter((ws) => ws.readyState === WebSocket.OPEN);
+  }
+
   #sockets(roles) {
-    return this.ctx.getWebSockets().filter((ws) => roles.includes(ws.deserializeAttachment()?.role));
+    return this.#openSockets().filter((ws) => roles.includes(ws.deserializeAttachment()?.role));
+  }
+
+  // When each connection that has not said hello yet is closed, as [socket, time].
+  #helloDeadlines() {
+    return this.#openSockets()
+      .map((ws) => [ws, ws.deserializeAttachment()])
+      .filter(([, attachment]) => attachment.role === 'pending')
+      .map(([ws, { at }]) => [ws, at + HELLO_TIMEOUT_MS]);
   }
 
   #broadcast(message) {
@@ -152,16 +207,72 @@ export class RoomDO extends DurableObject {
     return Object.fromEntries(GAME_KEYS.map((key) => [key, games[key].foundCounted]));
   }
 
-  // The alarm wakes the room at the earliest of its lifetime end, its idle end and the next reaction.
+  // A room stored before the checks existed counts as checked when it was created.
+  #checkedAt() {
+    return this.meta.checkedAt ?? this.meta.createdAt;
+  }
+
+  // The alarm wakes the room at the earliest of its lifetime end, its idle end, its next check,
+  // the next reaction, the next score write and the next hello deadline. A room that is ending
+  // has only its next try at the end left, which #endFailed sets.
   async #scheduleAlarm(now) {
     if (!this.#isOpen()) return;
-    const times = [this.meta.createdAt + LIFETIME_MS, this.meta.lastActivityAt + IDLE_MS];
+    const times = [
+      this.meta.createdAt + LIFETIME_MS,
+      this.meta.lastActivityAt + IDLE_MS,
+      this.#checkedAt() + RECONCILE_MS,
+      ...this.#helloDeadlines().map(([, at]) => at),
+    ];
     if (this.reactions.items.length > 0) {
       // Look ahead on a copy: takeReady changes the queue it is given.
       const { ready, nextAt } = takeReady(structuredClone(this.reactions), now);
       times.push(ready.length > 0 ? now : nextAt);
     }
+    const flushAt = nextFlushAt(this.scores);
+    if (flushAt !== null) times.push(flushAt);
     await this.ctx.storage.setAlarm(Math.min(...times));
+  }
+
+  /**
+   * Write one batch of scores to D1. Only one write runs at a time; a call during a write waits
+   * for that one. The batch is stored before it is sent and keeps its seq until D1 has it, so a
+   * crash at any point neither loses it nor counts it twice. A failure is logged and retried by
+   * the alarm; with strict the error is thrown as well.
+   */
+  async #flushScores(now, { strict = false } = {}) {
+    this.scoreWrite ??= this.#writeScores(now).finally(() => {
+      this.scoreWrite = null;
+    });
+    const error = await this.scoreWrite;
+    if (error !== null && strict) throw error;
+  }
+
+  async #writeScores(now) {
+    const batch = takeBatch(this.scores);
+    this.#save(['scores']);
+    if (batch === null) return null;
+    const { code: roomCode, guildId } = this.meta;
+    try {
+      await applyScoreBatch(this.env.DB, { roomCode, guildId, seq: batch.seq, games: batch.games, now });
+      batchApplied(this.scores);
+      return null;
+    } catch (err) {
+      console.error('[room] writing scores failed', err.message);
+      batchFailed(this.scores, now);
+      return err;
+    } finally {
+      this.#save(['scores']);
+    }
+  }
+
+  // Before an ending room is closed: an inflight batch, then the pending scores, until nothing waits.
+  async #writeLastScores() {
+    for (let i = 0; i < END_FLUSH_ATTEMPTS; i += 1) {
+      await this.#flushScores(Date.now(), { strict: true });
+      // Look on a copy: takeBatch would make pending inflight.
+      if (takeBatch(structuredClone(this.scores)) === null) return;
+    }
+    throw new Error('scores are still waiting to be written');
   }
 
   // Send the reactions the queue allows now. The queue is saved before sending, so a crash
@@ -215,6 +326,10 @@ export class RoomDO extends DurableObject {
     const now = Date.now();
     this.meta.lastActivityAt = now;
     this.#save(['meta', 'room', 'announced']);
+    // A failed write is logged and retried by the alarm; the command itself succeeded. While a
+    // failed batch waits for its retry time the command does not wait for D1 again.
+    const waiting = this.scores.retryAt !== null && this.scores.retryAt > now;
+    if (SCORE_WRITE_ACTIONS.includes(action) && !waiting) await this.#flushScores(now);
     await this.#scheduleAlarm(now);
     return result ?? null;
   }
@@ -234,6 +349,69 @@ export class RoomDO extends DurableObject {
     await this.env.GATEWAY.getByName(`gateway:${shard}`)[method](...args);
   }
 
+  // Call the site's connection counter about this room. Its limits are soft: a failure is logged,
+  // returns undefined and stops nobody, and the counter's next sync puts the numbers right.
+  async #counterCall(method, ...args) {
+    try {
+      const name = roomName(this.meta.guildId, this.meta.channelId);
+      return await this.env.CONNECTIONS.getByName('connections')[method](name, ...args);
+    } catch (err) {
+      console.error(`[room] connection counter ${method} failed`, err.message);
+      return undefined;
+    }
+  }
+
+  // Tell the counter that an accepted connection is gone, once. An ended room was dropped as a whole.
+  async #release(ws) {
+    const { id, key } = ws.deserializeAttachment();
+    if (!this.#isOpen() || this.released.has(id)) return;
+    this.released.add(id);
+    await this.#counterCall('release', key);
+  }
+
+  // Close a connection the room accepted and give its count back now: the browser may answer the
+  // close late or never, and once a sync of the counter no longer counts the socket, a late
+  // release would free the place of another connection with the same key.
+  async #drop(ws, code, reason) {
+    closeSocket(ws, code, reason);
+    await this.#release(ws);
+  }
+
+  // Forget the message windows and releases of connections that are gone; they live in memory
+  // only and would pile up over a long room.
+  #forgetGone(now) {
+    this.messageLimiter.prune(now);
+    this.hostMessageLimiter.prune(now);
+    const live = new Set(this.ctx.getWebSockets().map((ws) => ws.deserializeAttachment().id));
+    for (const id of this.released) if (!live.has(id)) this.released.delete(id);
+  }
+
+  /**
+   * The periodic check of an open room. A room whose code D1 no longer lists as open in this
+   * channel ends itself; otherwise it registers its channel again, which changes nothing for a
+   * Gateway that has it and brings it back to one that dropped it. A failed D1 read or Gateway
+   * call is logged and waits for the next check.
+   */
+  async #check(now) {
+    const meta = this.meta;
+    let orphaned = false;
+    try {
+      const row = await findOpenRoom(this.env.DB, meta.code);
+      // The room ended meanwhile (also while the alarm sent reactions): its channel must not be
+      // registered again after the end's unregister.
+      if (this.meta !== meta || !this.#isOpen()) return;
+      orphaned = row === null || row.guildId !== meta.guildId || row.channelId !== meta.channelId;
+      if (!orphaned) await this.#gatewayCall(meta.guildId, 'register', meta.guildId, meta.channelId);
+    } catch (err) {
+      console.error('[room] checking the room failed', err.message);
+    }
+    // The room ended (and maybe opened again) meanwhile, so the answer is about a room that is gone.
+    if (this.meta !== meta) return;
+    meta.checkedAt = now;
+    this.#save(['meta']);
+    if (orphaned) await this.#endFromAlarm('orphaned');
+  }
+
   async open({ code, guildId, channelId, hostUserId, game, now }) {
     const current = game ?? GAME_KEYS[0];
     if (!gameByKey(current)) throw new Error(`unknown game: ${current}`);
@@ -251,14 +429,16 @@ export class RoomDO extends DurableObject {
       if (this.room !== null) throw new Error('room is already open');
     }
     this.meta = {
-      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now,
+      code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now, checkedAt: now,
       endingAt: null, endedAt: null, endReason: null,
     };
     this.tally = {};
     this.recent = [];
     this.announced = [];
     this.reactions = newReactionQueue(now);
+    this.scores = newScoreBuffer();
     this.summary = null;
+    this.visibleImages = new Set();
     this.room = this.#buildRoom(current);
     this.#save(OPEN_PARTS);
     await this.#scheduleAlarm(now);
@@ -281,7 +461,10 @@ export class RoomDO extends DurableObject {
 
     const game = this.room.current;
     const { guesses, statuses, completed } = await handleChat(this.room, { authorId, name, content });
-    for (const { result } of guesses) recordGuess(this.tally, result.game, authorId, name, result);
+    for (const { result } of guesses) {
+      recordGuess(this.tally, result.game, authorId, name, result);
+      recordPending(this.scores, result.game, authorId, name, result, now);
+    }
     enqueue(this.reactions, statuses.map((status) => ({ channelId, messageId, status })));
     const announce = completed && !this.announced.includes(game);
     if (announce) this.announced.push(game);
@@ -308,45 +491,133 @@ export class RoomDO extends DurableObject {
     if (!this.#isOpen()) throw new Error('room is not open');
     this.meta.hostHash = hostHash;
     this.#save(['meta']);
-    for (const ws of this.#sockets(['host'])) closeSocket(ws, BAD_HOST, 'host token replaced');
+    for (const ws of this.#sockets(['host'])) await this.#drop(ws, BAD_HOST, 'host token replaced');
     return { hostSecret };
+  }
+
+  /**
+   * Forget the scores of one game (or every game when game is null) that are not in D1 yet.
+   * A batch already sent cannot be called back, so this returns only after any write in progress
+   * has finished: a caller that deletes D1 rows afterwards also removes what that write added.
+   */
+  async dropPendingScores(game) {
+    // Checked first: undefined or a misspelled key must never mean every game, as null does.
+    if (game !== null && !gameByKey(game)) throw new Error(`unknown game: ${game}`);
+    if (!this.#isOpen() && !this.#isHalfEnded()) return;
+    // A write's failure is already logged and retried by its own caller; here it only has to be over.
+    while (this.scoreWrite !== null) await this.scoreWrite;
+    dropScores(this.scores, { game });
+    this.#save(['scores']);
+  }
+
+  /**
+   * Forget one player (/profile delete): their tally, their scores not in D1 yet and their user ID
+   * as the host. Like dropPendingScores it returns only after any write in progress has finished.
+   * The live answers and the unlock list carry nicknames only and go when the room ends.
+   */
+  async forgetUser(userId) {
+    // Checked first: a missing ID would reach dropFromTally and dropScores as "every player".
+    if (typeof userId !== 'string' || userId.length === 0) throw new Error('forgetUser needs a user ID');
+    while (this.scoreWrite !== null) await this.scoreWrite;
+    // Checked after the wait: the room may have ended meanwhile, and an ended room keeps neither.
+    if (!this.#isOpen() && !this.#isHalfEnded()) return;
+    dropFromTally(this.tally, { userId });
+    dropScores(this.scores, { userId });
+    if (this.meta.hostUserId === userId) this.meta.hostUserId = '';
+    this.#save(['meta', 'tally', 'scores']);
+  }
+
+  /**
+   * Delete everything stored for an ended room (its server removed the bot). An open or half-ended
+   * room is left alone and false returned; a channel that never had a room counts as erased.
+   */
+  async erase() {
+    if (this.#isOpen() || this.#isHalfEnded()) return false;
+    await this.ctx.storage.deleteAll();
+    this.#load(); // nothing is stored now, so every field goes back to its initial value
+    return true;
   }
 
   async end(reason) {
     if (this.ending !== null) return this.ending;
     if (this.meta?.endedAt != null) return { summary: this.summary };
     if (!this.#isOpen() && !this.#isHalfEnded()) throw new Error('room is not open');
-    this.ending = this.#finish(reason).finally(() => {
-      this.ending = null;
-    });
+    this.ending = this.#finish(reason)
+      .catch((err) => this.#endFailed(err))
+      .finally(() => {
+        this.ending = null;
+      });
     return this.ending;
   }
 
-  // A retry after a failure only redoes the D1 and storage steps; the announcement runs once.
+  // A failed end is tried again by the alarm, later after each failure: the runtime retries a
+  // throwing alarm only six times, and an end called over RPC not at all. The failure count is
+  // stored so the wait keeps growing in a new instance. The error goes on to the caller, which logs it.
+  async #endFailed(err) {
+    const failures = (this.meta.endFailures ?? 0) + 1;
+    this.meta.endFailures = failures;
+    this.#save(['meta']);
+    await this.ctx.storage.setAlarm(Date.now() + endRetryDelay(failures));
+    throw err;
+  }
+
+  // An end started by the alarm. Its failure is logged and not thrown: #endFailed has set the next try.
+  async #endFromAlarm(reason) {
+    try {
+      await this.end(reason);
+    } catch (err) {
+      console.error('[room] ending the room failed; it is tried again later', err.message);
+    }
+  }
+
+  // A retry after a failure only redoes the score, D1 and storage steps; the announcement runs once.
   async #finish(reason) {
     if (this.#isOpen()) await this.#announceEnd(reason);
+    await this.#writeLastScores();
     await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
     await this.#gatewayCall(this.meta.guildId, 'unregister', this.meta.guildId, this.meta.channelId);
     await this.ctx.storage.deleteAll();
-    this.meta = { ...this.meta, endedAt: this.meta.endingAt };
+    // The ended record is kept for good (owner decision Q5), without the host's user ID or secret
+    // hash (#announceEnd dropped them; a room that began ending before that change still has them).
+    const { hostUserId: _hostUserId, hostHash: _hostHash, endFailures: _endFailures, ...kept } = this.meta;
+    this.meta = { ...kept, endedAt: this.meta.endingAt };
+    this.scores = newScoreBuffer(); // deleteAll removed the stored one, which is fully written
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary: this.summary });
     return { summary: this.summary };
   }
 
   // The end marker and summary are stored before anyone is told, and the room stops taking
-  // answers, commands and viewers from here on.
+  // answers, commands and viewers from here on. Only the scores stay until #finish has written
+  // them: the players' IDs in the tally and the host's user ID and secret hash go now, since an
+  // ending room takes no host commands.
   async #announceEnd(reason) {
     const summary = this.#summary();
-    this.meta = { ...this.meta, endingAt: Date.now(), endReason: reason };
+    const { hostUserId: _hostUserId, hostHash: _hostHash, ...kept } = this.meta;
+    this.meta = { ...kept, endingAt: Date.now(), endReason: reason };
     this.summary = summary;
     this.room = null;
+    this.visibleImages = new Set();
     this.tally = {};
     this.recent = [];
     this.announced = [];
     this.reactions = null;
-    saveRoom(this.ctx.storage.kv, { meta: this.meta, summary });
+    // undefined deletes a stored part.
+    saveRoom(this.ctx.storage.kv, {
+      meta: this.meta,
+      summary,
+      scores: this.scores,
+      room: undefined,
+      tally: undefined,
+      recent: undefined,
+      announced: undefined,
+      reactions: undefined,
+    });
     this.#broadcast({ type: 'ended', summary });
-    for (const ws of this.ctx.getWebSockets()) closeSocket(ws, ROOM_GONE, 'room ended');
+    for (const ws of this.ctx.getWebSockets()) {
+      this.released.add(ws.deserializeAttachment().id);
+      closeSocket(ws, ROOM_GONE, 'room ended');
+    }
+    await this.#counterCall('dropRoom');
     const discord = getDiscord(this.env);
     for (const text of roomSummaryMessages(summary)) await discord.postMessage(this.meta.channelId, text);
   }
@@ -367,10 +638,20 @@ export class RoomDO extends DurableObject {
     };
   }
 
-  canShowImage(gameKey, id) {
-    if (!this.#isOpen() || !gameByKey(gameKey)) return false;
-    const state = this.room.exportState().games[gameKey];
-    return state.found.some(([foundId]) => foundId === id) || (state.revealed && state.missed.some((item) => item.id === id));
+  /** Open connections per client key ('' for those without one), for the connection counter's sync. */
+  connectionCounts() {
+    const counts = {};
+    for (const ws of this.#openSockets()) {
+      const { key, role } = ws.deserializeAttachment();
+      // Released when the room closed it, even though that close failed.
+      if (role === 'closed') continue;
+      counts[key ?? ''] = (counts[key ?? ''] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  canShowImage(code, gameKey, id) {
+    return this.#isOpen() && this.meta.code === code && gameKey === 'festivals' && this.visibleImages.has(id);
   }
 
   devDiscordLog() {
@@ -380,71 +661,120 @@ export class RoomDO extends DurableObject {
   }
 
   async alarm() {
-    // The runtime retries an alarm that threw, which finishes an end that failed halfway.
+    // The next try of an end that failed halfway, set by #endFailed.
     if (this.#isHalfEnded()) {
-      await this.end(this.meta.endReason);
+      await this.#endFromAlarm(this.meta.endReason);
       return;
     }
     if (!this.#isOpen()) return;
     const now = Date.now();
     if (now >= this.meta.createdAt + LIFETIME_MS) {
-      await this.end('lifetime');
+      await this.#endFromAlarm('lifetime');
     } else if (now >= this.meta.lastActivityAt + IDLE_MS) {
-      await this.end('idle');
+      await this.#endFromAlarm('idle');
     } else {
+      this.#forgetGone(now);
+      for (const [ws, at] of this.#helloDeadlines()) {
+        if (now < at) continue;
+        // As 'closed' a socket whose close failed has no deadline left to bring the alarm back at
+        // once, and what it still sends is dropped.
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), role: 'closed' });
+        await this.#drop(ws, POLICY, 'hello timeout');
+      }
+      // Reactions first: a slow D1 write must not hold them back.
       await this.#flushReactions(now);
+      if (now >= this.#checkedAt() + RECONCILE_MS) {
+        await this.#check(now);
+        // An orphaned room ended itself, and that end wrote its last scores.
+        if (!this.#isOpen()) return;
+      }
+      const flushAt = nextFlushAt(this.scores);
+      if (flushAt !== null && flushAt <= now) await this.#flushScores(now);
       await this.#scheduleAlarm(now);
     }
+  }
+
+  // Why a new connection cannot join right now, as a close code and reason, or null.
+  #refusal() {
+    if (!this.#isOpen()) return [ROOM_GONE, 'room is not open'];
+    if (this.#openSockets().length >= MAX_VIEWERS_PER_ROOM) return [ROOM_FULL, 'room is full'];
+    return null;
+  }
+
+  // Ask the counter as well; null means the connection is counted and can be accepted.
+  async #admit(key) {
+    const refusal = this.#refusal();
+    if (refusal !== null) return refusal;
+    const verdict = await this.#counterCall('admit', key);
+    if (verdict === 'site') return [ROOM_FULL, 'service is full'];
+    if (verdict === 'ip') return [TOO_MANY, 'too many connections'];
+    // The room may have ended or filled up in the meantime.
+    const late = this.#refusal();
+    if (late !== null && verdict === 'ok') await this.#counterCall('release', key);
+    return late;
   }
 
   async fetch(request) {
     if (request.headers.get('Upgrade')?.toLowerCase() !== 'websocket') {
       return new Response('Expected a WebSocket upgrade', { status: 426 });
     }
+    const key = request.headers.get(CLIENT_HEADER);
+    const refusal = await this.#admit(key);
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
-    if (!this.#isOpen() || this.ctx.getWebSockets().length >= MAX_VIEWERS_PER_ROOM) {
+    if (refusal !== null) {
+      // The code and reason only, never the client key; the beta checklist counts these lines.
+      console.log(`[room] refused a connection with ${refusal[0]} (${refusal[1]})`);
       server.accept();
-      if (this.#isOpen()) closeSocket(server, ROOM_FULL, 'room is full');
-      else closeSocket(server, ROOM_GONE, 'room is not open');
+      closeSocket(server, ...refusal);
     } else {
+      const now = Date.now();
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ role: 'pending' });
+      server.serializeAttachment({ role: 'pending', key, at: now, id: crypto.randomUUID() });
+      await this.#scheduleAlarm(now);
     }
     return new Response(null, { status: 101, webSocket: client });
   }
 
   async webSocketMessage(ws, message) {
+    // A browser that does not answer its close frame can still send, and so can a socket whose
+    // close failed ('closed'); those messages are dropped.
+    if (ws.readyState !== WebSocket.OPEN) return undefined;
+    const attachment = ws.deserializeAttachment();
+    if (attachment.role === 'closed') return undefined;
+    const limiter = attachment.role === 'host' ? this.hostMessageLimiter : this.messageLimiter;
+    if (!limiter.allow(attachment.id, Date.now())) return this.#drop(ws, POLICY, 'too many messages');
     const msg = parseClientMessage(message);
-    if (msg === null) return closeSocket(ws, POLICY, 'bad message');
-    if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
-    const attachment = ws.deserializeAttachment() ?? { role: 'pending' };
+    if (msg === null) return this.#drop(ws, POLICY, 'bad message');
+    if (!this.#isOpen()) return this.#drop(ws, ROOM_GONE, 'room ended');
     if (attachment.role === 'pending') {
-      if (msg.type !== 'hello') return closeSocket(ws, POLICY, 'hello first');
+      if (msg.type !== 'hello') return this.#drop(ws, POLICY, 'hello first');
       return this.#hello(ws, msg);
     }
     if (msg.type === 'ping') return sendText(ws, PONG);
     if (msg.type === 'resync') return this.#resync(ws, attachment);
     if (msg.type === 'cmd') return this.#command(ws, attachment, msg);
-    return closeSocket(ws, POLICY, 'hello was already sent');
+    return this.#drop(ws, POLICY, 'hello was already sent');
   }
 
-  webSocketClose(ws) {
+  async webSocketClose(ws) {
     // Answer the browser's close frame; this runtime does not do it by itself.
     if (ws.readyState !== WebSocket.CLOSED) closeSocket(ws, 1000, 'closed');
+    await this.#release(ws);
   }
 
-  webSocketError(ws, error) {
+  async webSocketError(ws, error) {
     console.error('[room] socket error', error);
+    await this.#release(ws);
   }
 
   async #hello(ws, msg) {
     if (msg.role === 'host' && !(await this.#isHostToken(msg.token))) {
       sendJson(ws, { type: 'error', message: 'bad host token' });
-      return closeSocket(ws, BAD_HOST, 'bad host token');
+      return this.#drop(ws, BAD_HOST, 'bad host token');
     }
-    if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
-    ws.serializeAttachment({ role: msg.role, resyncAt: 0 });
+    if (!this.#isOpen()) return this.#drop(ws, ROOM_GONE, 'room ended');
+    ws.serializeAttachment({ ...ws.deserializeAttachment(), role: msg.role, resyncAt: 0 });
     return sendJson(ws, snapshotMessage(this.room, this.meta, Date.now()));
   }
 
@@ -456,7 +786,7 @@ export class RoomDO extends DurableObject {
   }
 
   async #command(ws, attachment, msg) {
-    if (attachment.role !== 'host') return closeSocket(ws, POLICY, 'viewers cannot send commands');
+    if (attachment.role !== 'host') return this.#drop(ws, POLICY, 'viewers cannot send commands');
     if (!this.hostLimiter.allow('host', Date.now())) {
       return sendJson(ws, { type: 'error', id: msg.id, message: 'too many commands' });
     }

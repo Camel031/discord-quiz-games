@@ -37,3 +37,37 @@ export function topRepeats(tally, game, n) {
     .slice(0, n)
     .map(withId);
 }
+
+/** Add every player's counts in `from` into `into` (the name comes from `from`); returns `into`. */
+export function mergeTally(into, from) {
+  for (const [game, players] of Object.entries(from)) {
+    const target = (into[game] ??= {});
+    for (const [userId, s] of Object.entries(players)) {
+      const t = (target[userId] ??= { name: s.name, points: 0, correct: 0, attempts: 0, repeats: 0 });
+      t.name = s.name;
+      t.points += s.points;
+      t.correct += s.correct;
+      t.attempts += s.attempts;
+      t.repeats += s.repeats;
+    }
+  }
+  return into;
+}
+
+/** True when the tally holds no player at all. */
+export function isEmptyTally(tally) {
+  return Object.values(tally).every((players) => Object.keys(players).length === 0);
+}
+
+/**
+ * Remove records from a tally in place: a whole game, a player in every game, one player in one game,
+ * or everything when both are null. Returns `tally`.
+ */
+export function dropFromTally(tally, { game = null, userId = null } = {}) {
+  for (const g of Object.keys(tally)) {
+    if (game !== null && g !== game) continue;
+    if (userId === null) delete tally[g];
+    else delete tally[g][userId];
+  }
+  return tally;
+}

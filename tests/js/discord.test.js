@@ -66,6 +66,33 @@ test('getGatewayBot GETs the gateway info', async () => {
   assert.equal(f.requests[0].init.method, 'GET');
 });
 
+test('getGuild, getChannel and getThreadMember GET their routes', async () => {
+  const f = fakeFetch(jsonResponse(200, { id: '1' }));
+  const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl: f.impl });
+  assert.deepEqual(await client.getGuild('g1'), { ok: true, data: { id: '1' } });
+  await client.getChannel('c1');
+  await client.getThreadMember('c1', 'u1');
+  assert.deepEqual(
+    f.requests.map((r) => [r.init.method, r.url]),
+    [
+      ['GET', `${API_BASE}/guilds/g1`],
+      ['GET', `${API_BASE}/channels/c1`],
+      ['GET', `${API_BASE}/channels/c1/thread-members/u1`],
+    ],
+  );
+});
+
+test('recorder respondWith changes the answer and clear restores it', async () => {
+  const r = createRecorder();
+  r.respondWith('getChannel', async (id) => ({ ok: true, data: { id } }));
+  assert.deepEqual(await r.getChannel('c9'), { ok: true, data: { id: 'c9' } });
+  assert.deepEqual(r.calls, [{ method: 'getChannel', args: ['c9'] }]);
+  r.clear();
+  assert.deepEqual(await r.getChannel('c9'), { ok: true, data: {} });
+  assert.deepEqual(await r.getGuild('g'), { ok: true, data: {} });
+  assert.deepEqual(await r.getThreadMember('c', 'u'), { ok: true, data: {} });
+});
+
 test('429 with rate limit headers gives retryAfterMs', async () => {
   const f = fakeFetch(
     new Response('{}', { status: 429, headers: { 'Retry-After': '1.5', 'X-RateLimit-Bucket': 'b' } }),
@@ -191,4 +218,24 @@ test('webhook failures never log the interaction token', async () => {
   for (const line of logged) assert.ok(!line.includes('SECRET-INTERACTION-TOKEN'));
   assert.match(logged[0], /\/webhooks\/app\/:token\/messages\/@original/);
   assert.match(logged[1], /\/webhooks\/app\/:token/);
+});
+
+test('thread member failures never log the user ID', async (t) => {
+  const userId = '123456789012345678';
+  const errors = t.mock.method(console, 'error', () => {});
+  const answers = [
+    async () => new Response('{}', { status: 404 }),
+    async () => {
+      throw new Error(`no route to ${userId}`);
+    },
+  ];
+  for (const fetchImpl of answers) {
+    const client = createDiscordClient({ token: 't', appId: 'app', fetchImpl });
+    assert.equal((await client.getThreadMember('c1', userId)).ok, false);
+  }
+  const logged = errors.mock.calls.map((call) => call.arguments.join(' '));
+  assert.deepEqual(logged, [
+    'discord GET /channels/c1/thread-members/:user failed with status 404',
+    'discord GET /channels/c1/thread-members/:user network error',
+  ]);
 });

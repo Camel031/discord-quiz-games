@@ -1,13 +1,18 @@
 import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
-import { HOST_COMMANDS_PER_SECOND, LIFETIME_MS, REACTION_BLOCK_MS, REACTION_BURST } from '../../worker/limits.js';
-import { openRoom, roomName } from '../../worker/registry.js';
+import {
+  CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, HOST_MESSAGE_LIMIT, LIFETIME_MS, MAX_VIEWERS_PER_ROOM,
+  REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
+} from '../../worker/limits.js';
+import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
+import { takeBatch } from '../../worker/scorebuffer.js';
+import { applyScoreBatch, topScores } from '../../worker/scores.js';
 import { FINAL_STANDINGS } from '../../worker/texts.js';
-import { applySchema } from './helpers.js';
+import { applySchema, waitFor } from './helpers.js';
 
 const WAIT_MS = 3000;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -31,8 +36,8 @@ async function openTestRoom(name, game = 'universities') {
 }
 
 /** A browser-side socket that keeps every message it receives and its close event. */
-async function connect(stub) {
-  const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket' } });
+async function connect(stub, headers = {}) {
+  const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...headers } });
   expect(res.status).toBe(101);
   const ws = res.webSocket;
   expect(ws).toBeTruthy();
@@ -71,17 +76,6 @@ function until(client, check, label) {
   });
 }
 
-/** Poll check until it returns something truthy, for state that changes without a socket event. */
-async function waitFor(check) {
-  const deadline = Date.now() + WAIT_MS;
-  for (;;) {
-    const value = check();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error('timed out waiting for a condition');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-
 const send = (client, value) => client.ws.send(JSON.stringify(value));
 const nextMessage = (client, predicate, from = 0) =>
   until(client, () => client.messages.slice(from).find(predicate), 'a message');
@@ -95,6 +89,39 @@ async function hello(client, role, token) {
 
 const discordCalls = (method, channelId) =>
   devRecorder.calls.filter((call) => call.method === method && call.args[0] === channelId);
+
+const universityTop = (guildId) => topScores(env.DB, guildId, 'universities', 10);
+const aliceRow = { userId: 'u1', name: 'alice', points: 1, correct: 1, attempts: 1, repeats: 0 };
+
+/** Make the room's pending scores due and run its alarm, as the flush timer would. */
+async function flushNow(stub) {
+  await runInDurableObject(stub, (instance, state) => {
+    instance.scores.dueAt = Date.now() - 1000;
+    saveRoom(state.storage.kv, { scores: instance.scores });
+  });
+  expect(await runDurableObjectAlarm(stub)).toBe(true);
+}
+
+/** A copy of env whose D1 batch throws; prepare still reaches the real D1. */
+function withFailingBatch(realEnv) {
+  const db = {
+    prepare: (sql) => realEnv.DB.prepare(sql),
+    batch: async () => {
+      throw new Error('D1 batch is down');
+    },
+  };
+  return new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+}
+
+/** Swap the room's env for one whose D1 batch fails; returns the real env to put back. */
+async function failScoreWrites(stub) {
+  let realEnv = null;
+  await runInDurableObject(stub, (instance) => {
+    realEnv = instance.env;
+    instance.env = withFailingBatch(realEnv);
+  });
+  return realEnv;
+}
 
 describe('room durable object', () => {
   it('open returns a host secret once', async () => {
@@ -225,6 +252,8 @@ describe('room durable object', () => {
     } finally {
       devRecorder.addReaction = original;
     }
+    // Write the chat's scores first, so the reaction pause is what the alarm waits for.
+    await flushNow(stub);
     const queued = await runInDurableObject(stub, async (instance, state) => ({
       items: instance.reactions.items,
       pausedUntil: instance.reactions.pausedUntil,
@@ -256,6 +285,13 @@ describe('room durable object', () => {
       devRecorder.addReaction = original;
     }
     expect(discordCalls('addReaction', channelId).map((call) => call.args[1])).toEqual(['m1']);
+    // Write the chats' scores first and move the room's next check past the pause, so the
+    // reaction pause is what the alarm waits for.
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.checkedAt = instance.reactions.pausedUntil;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    await flushNow(stub);
     const queued = await runInDurableObject(stub, async (instance, state) => ({
       items: instance.reactions.items.map((item) => item.messageId),
       pausedUntil: instance.reactions.pausedUntil,
@@ -382,20 +418,67 @@ describe('room durable object', () => {
 
   it('festival images unlock with the item', async () => {
     const { stub, code, chat } = await openTestRoom('festival-images');
-    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(false);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(false);
     await stub.hostCommand({ action: 'switch', game: 'festivals' });
-    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(false);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(false);
     expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
-    expect(await stub.canShowImage('festivals', 'FE-A-002')).toBe(true);
-    expect(await stub.canShowImage('festivals', 'FE-A-003')).toBe(false);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(true);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(false);
+    expect(await stub.canShowImage(code, 'universities', 'FE-A-002')).toBe(false);
 
     const viewer = await connect(stub);
     const snapshot = await hello(viewer, 'viewer');
-    expect(snapshot.games.festivals.found[0].item.image).toBe(`img/FE-A-002.webp?room=${code}`);
+    expect(snapshot.games.festivals.found[0].item.image).toBe(`img/FE-A-002.webp?room=${code}&r=${stub.id.toString()}`);
     expect(snapshot.games.universities.found).toEqual([]);
 
+    await stub.end('host');
+  });
+
+  it('image urls carry the room object id', async () => {
+    const { stub, chat } = await openTestRoom('festival-image-url');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    const viewer = await connect(stub);
+    const snapshot = await hello(viewer, 'viewer');
+    expect(snapshot.games.festivals.found[0].item.image).toMatch(/^img\/FE-[\w-]+\.webp\?room=[a-z0-9]{10}&r=[0-9a-f]{64}$/);
+    await stub.end('host');
+  });
+
+  it('a reset hides the images again and a reveal shows the missed ones', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-image-reset');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(true);
+
+    await stub.hostCommand({ action: 'restart' });
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(false);
+
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(false);
     await stub.hostCommand({ action: 'reveal' });
-    expect(await stub.canShowImage('festivals', 'FE-A-003')).toBe(true);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(true);
+    await stub.end('host');
+  });
+
+  it('visible images survive eviction', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-image-evict');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    await evictDurableObject(stub);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-002')).toBe(true);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(false);
+
+    await stub.hostCommand({ action: 'reveal' });
+    await evictDurableObject(stub);
+    expect(await stub.canShowImage(code, 'festivals', 'FE-A-003')).toBe(true);
+    await stub.end('host');
+  });
+
+  it('the wrong room code shows nothing', async () => {
+    const { stub, code, chat } = await openTestRoom('festival-image-code');
+    await stub.hostCommand({ action: 'switch', game: 'festivals' });
+    expect((await chat('m1', '春天吶喊')).statuses).toEqual(['correct']);
+    expect(await stub.canShowImage(code === 'aaaaaaaaaa' ? 'bbbbbbbbbb' : 'aaaaaaaaaa', 'festivals', 'FE-A-002')).toBe(false);
+    await stub.end('host');
   });
 
   it('idle rooms end', async () => {
@@ -426,6 +509,32 @@ describe('room durable object', () => {
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect((await stub.info()).open).toBe(false);
     expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('lifetime');
+  });
+
+  it('a room whose D1 row was closed ends itself', async () => {
+    const { stub, code, channelId } = await openTestRoom('orphaned');
+    await closeRoom(env.DB, code, Date.now());
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.checkedAt = Date.now() - RECONCILE_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await stub.info()).open).toBe(false);
+    expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('orphaned');
+    const posts = discordCalls('postMessage', channelId);
+    expect(posts.some((call) => call.args[1].startsWith('Room ended. Results:'))).toBe(true);
+  });
+
+  it('a room stored before checkedAt existed is checked from its creation time', async () => {
+    const { stub, code } = await openTestRoom('orphaned-legacy');
+    await closeRoom(env.DB, code, Date.now());
+    await runInDurableObject(stub, (instance, state) => {
+      delete instance.meta.checkedAt;
+      instance.meta.createdAt = Date.now() - RECONCILE_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runInDurableObject(stub, (instance) => instance.meta.endReason)).toBe('orphaned');
   });
 
   it('ending a room tells everyone, closes every connection and repeats the summary', async () => {
@@ -499,13 +608,15 @@ describe('room durable object', () => {
             }),
           };
         },
+        batch: (statements) => realEnv.DB.batch(statements),
       };
       instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
       instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
       saveRoom(state.storage.kv, { meta: instance.meta });
     });
-    const failure = await runDurableObjectAlarm(stub).then(() => null, (err) => err);
-    expect(failure?.message).toMatch(/D1 is down/);
+    // The alarm logs the failure and sets its own next try instead of throwing.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.getAlarm())).toBeTypeOf('number');
 
     const endedAt = () => env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first('ended_at');
     const resultPosts = () =>
@@ -523,10 +634,9 @@ describe('room durable object', () => {
     const late = await connect(stub);
     expect((await closed(late)).code).toBe(4004);
 
-    // The runtime retries a throwing alarm handler; runDurableObjectAlarm already removed the alarm,
-    // so call the handler as that retry would, from a fresh instance.
+    // The next try runs in a fresh instance.
     await evictDurableObject(stub);
-    await runInDurableObject(stub, (instance) => instance.alarm());
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
 
     expect(resultPosts()).toHaveLength(1);
     expect(viewer.messages.filter((m) => m.type === 'ended')).toHaveLength(1);
@@ -560,9 +670,796 @@ describe('room durable object', () => {
     expect(await first.chat('m1', '臺大')).toEqual({ statuses: ['correct'], ignored: null });
   });
 
+  it('an ended room keeps its summary but not the host', async () => {
+    const { stub, code, guildId, channelId, chat } = await openTestRoom('ended-meta');
+    await chat('m1', '臺大');
+    await stub.end('host');
+    const stored = await runInDurableObject(stub, async (instance, state) => ({
+      meta: state.storage.kv.get('meta'),
+      summary: state.storage.kv.get('summary'),
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(stored.meta).not.toHaveProperty('hostUserId');
+    expect(stored.meta).not.toHaveProperty('hostHash');
+    expect(stored.meta).toMatchObject({ code, guildId, channelId, endReason: 'host' });
+    expect(stored.meta.endedAt).toBeTypeOf('number');
+    expect(stored.summary.games[0]).toMatchObject({ key: 'universities', found: 1 });
+    expect(stored.alarm).toBeNull();
+  });
+
+  it('erase only removes an ended room', async () => {
+    const { stub, code, chat } = await openTestRoom('erase');
+    expect(await stub.erase()).toBe(false);
+    expect(await stub.info()).toMatchObject({ open: true, code });
+
+    // A half-ended room still has scores to write, so it is not erased either. The idle alarm ends
+    // the room and its score write fails.
+    await chat('m1', '臺大');
+    const realEnv = await failScoreWrites(stub);
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect((await stub.info()).ending).toBe(true);
+    expect(await stub.erase()).toBe(false);
+    await runInDurableObject(stub, (instance) => {
+      instance.env = realEnv;
+    });
+    await stub.end('idle');
+
+    expect(await stub.erase()).toBe(true);
+    expect((await stub.info()).code).toBeNull();
+    const stored = await runInDurableObject(stub, (instance, state) => [state.storage.kv.get('meta'), state.storage.kv.get('summary')]);
+    expect(stored).toEqual([undefined, undefined]);
+  });
+
   it('dev mode returns the Discord calls of this channel', async () => {
     const { stub, channelId, chat } = await openTestRoom('dev-log');
     await chat('m1', '臺大');
     expect(await stub.devDiscordLog()).toEqual([{ method: 'addReaction', args: [channelId, 'm1', '✅'] }]);
+  });
+});
+
+describe('room scores in D1', () => {
+  it('chat scores reach D1 after the flush', async () => {
+    const { stub, guildId, hostSecret, chat } = await openTestRoom('score-flush');
+    await chat('m1', '臺大');
+    const host = await connect(stub);
+    await hello(host, 'host', hostSecret);
+    send(host, { type: 'cmd', id: 'c1', action: 'guess', text: '政大' });
+    expect((await nextMessage(host, (m) => m.type === 'result')).result).toMatchObject({ status: 'correct' });
+    // The alarm wakes the room when the pending scores are due.
+    const due = await runInDurableObject(stub, async (instance, state) => ({
+      dueAt: instance.scores.dueAt,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(due.dueAt).toBeTypeOf('number');
+    expect(due.alarm).toBe(due.dueAt);
+    expect(await universityTop(guildId)).toEqual([]);
+
+    await flushNow(stub);
+    // The host's guess is not a Discord user's score.
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('switching games writes the scores at once', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-switch');
+    await chat('m1', '臺大');
+    await stub.hostCommand({ action: 'switch', game: 'livehouses' });
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('a flush that reached D1 but was not cleared counts once', async () => {
+    const { stub, code, guildId, chat } = await openTestRoom('score-once');
+    await chat('m1', '臺大');
+    const batch = await runInDurableObject(stub, (instance, state) => {
+      const taken = takeBatch(instance.scores);
+      saveRoom(state.storage.kv, { scores: instance.scores });
+      return structuredClone(taken);
+    });
+    // The batch lands in D1, then the room restarts before it hears back.
+    expect(await applyScoreBatch(env.DB, { roomCode: code, guildId, seq: batch.seq, games: batch.games, now: Date.now() }))
+      .toBe('applied');
+    await evictDurableObject(stub);
+
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+    expect(await runInDurableObject(stub, (instance) => instance.scores.inflight)).toBeNull();
+  });
+
+  it('a failed flush keeps the scores and tries again', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-retry');
+    await chat('m1', '臺大');
+    const realEnv = await failScoreWrites(stub);
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([]);
+    const failed = await runInDurableObject(stub, async (instance, state) => ({
+      retryAt: instance.scores.retryAt,
+      inflight: instance.scores.inflight,
+      alarm: await state.storage.getAlarm(),
+    }));
+    expect(failed.retryAt).toBeTypeOf('number');
+    expect(failed.inflight?.games).toEqual({ universities: { u1: { name: 'alice', points: 1, correct: 1, attempts: 1, repeats: 0 } } });
+    expect(failed.alarm).toBe(failed.retryAt);
+
+    await runInDurableObject(stub, (instance, state) => {
+      instance.env = realEnv;
+      instance.scores.retryAt = Date.now() - 1000;
+      saveRoom(state.storage.kv, { scores: instance.scores });
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+    expect(await runInDurableObject(stub, (instance) => instance.scores.retryAt)).toBeNull();
+  });
+
+  it('ending a room writes its last scores', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-end');
+    await chat('m1', '臺大');
+    await stub.end('command');
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('an end whose flush fails is finished by the retry', async () => {
+    const { stub, code, guildId, chat } = await openTestRoom('score-end-retry');
+    await chat('m1', '臺大');
+    const realEnv = await failScoreWrites(stub);
+    const failure = await stub.end('command').then(() => null, (err) => err);
+    expect(failure?.message).toMatch(/D1 batch is down/);
+    expect((await stub.info()).ending).toBe(true);
+    expect(await universityTop(guildId)).toEqual([]);
+    const endedAt = () => env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first('ended_at');
+    expect(await endedAt()).toBeNull();
+
+    await runInDurableObject(stub, (instance) => {
+      instance.env = realEnv;
+    });
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await stub.info()).toMatchObject({ open: false, ending: false });
+    expect(await endedAt()).toBeTypeOf('number');
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  it('dropped pending scores never reach D1', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-drop');
+    await chat('m1', '臺大');
+    await stub.dropPendingScores('livehouses'); // another game: nothing to drop
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+
+    await chat('m2', '清大');
+    await stub.dropPendingScores('universities');
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+
+  // This file's D1 is close to MAX_ROOMS_TOTAL open rooms, so these end their room even when they fail.
+  it('dropping pending scores waits for a score write in progress', async () => {
+    const { stub, guildId, chat } = await openTestRoom('drop-waits');
+    try {
+      await chat('m1', '臺大');
+      // Switching games sends the score to D1; the batch waits at a gate on the way.
+      let openGate;
+      await runInDurableObject(stub, (instance) => {
+        const gate = new Promise((resolve) => {
+          openGate = resolve;
+        });
+        const realEnv = instance.env;
+        const db = {
+          prepare: (sql) => realEnv.DB.prepare(sql),
+          batch: async (statements) => {
+            await gate;
+            return realEnv.DB.batch(statements);
+          },
+        };
+        instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+        instance.hostCommand({ action: 'switch', game: 'livehouses' });
+      });
+      let dropped = false;
+      const dropping = stub.dropPendingScores(null).then(() => {
+        dropped = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(dropped).toBe(false);
+      await runInDurableObject(stub, () => openGate());
+      await dropping;
+      // The batch sent before the drop has landed, so a caller deleting D1 rows now removes it too.
+      expect(await universityTop(guildId)).toEqual([aliceRow]);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('forgetting a player needs a user ID and changes nothing without one', async () => {
+    const { stub, chat } = await openTestRoom('forget-no-id');
+    try {
+      await chat('m1', '臺大', 'u1', 'alice');
+      await chat('m2', '政大', 'u2', 'bob');
+      const state = () => runInDurableObject(stub, (instance, s) => ({
+        tally: instance.tally,
+        scores: instance.scores,
+        host: instance.meta.hostUserId,
+        stored: ['meta', 'tally', 'scores'].map((key) => s.storage.kv.get(key)),
+      }));
+      const before = await state();
+      expect(Object.keys(before.tally.universities).sort()).toEqual(['u1', 'u2']);
+      expect(Object.keys(before.scores.pending.universities).sort()).toEqual(['u1', 'u2']);
+      for (const userId of [undefined, null, '', 42]) {
+        const error = await stub.forgetUser(userId).then(() => null, (err) => err);
+        expect(error?.message).toMatch(/user ID/);
+      }
+      expect(await state()).toEqual(before);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('dropping pending scores takes only null or a known game', async () => {
+    const { stub, chat } = await openTestRoom('drop-bad-game');
+    try {
+      await chat('m1', '臺大', 'u1', 'alice');
+      await chat('m2', '政大', 'u2', 'bob');
+      const scores = () => runInDurableObject(stub, (instance, s) => [instance.scores, s.storage.kv.get('scores')]);
+      const before = await scores();
+      for (const game of [undefined, '', 'nope']) {
+        const error = await stub.dropPendingScores(game).then(() => null, (err) => err);
+        expect(error?.message).toMatch(/unknown game/);
+      }
+      expect(await scores()).toEqual(before);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('scores survive eviction', async () => {
+    const { stub, guildId, chat } = await openTestRoom('score-eviction');
+    await chat('m1', '臺大');
+    await evictDurableObject(stub);
+    await flushNow(stub);
+    expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+});
+
+describe('room checks', () => {
+  /** An open room whose env has a token and a recording GATEWAY namespace, as in gateway.test.js. */
+  async function wiredRoom(channelId, registerError = null) {
+    const guildId = '1000000000000000030';
+    const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId: 'host-1', now: Date.now() });
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    const calls = [];
+    let failing = false;
+    await runInDurableObject(stub, (instance) => {
+      const GATEWAY = {
+        getByName: (gatewayName) => ({
+          register: async (g, c) => {
+            calls.push([gatewayName, 'register', g, c]);
+            if (failing) throw registerError;
+          },
+          unregister: async (g, c) => calls.push([gatewayName, 'unregister', g, c]),
+        }),
+      };
+      instance.env = Object.create(instance.env, { DISCORD_TOKEN: { value: 'test-token' }, GATEWAY: { value: GATEWAY } });
+    });
+    await stub.open({ code, guildId, channelId, hostUserId: 'host-1', game: 'universities', now: Date.now() });
+    calls.length = 0;
+    failing = registerError !== null;
+    return { stub, calls, guildId, channelId };
+  }
+
+  // Make the room's check due and run its alarm; returns the stored check time and the next alarm.
+  async function checkNow(stub) {
+    await runInDurableObject(stub, (instance, state) => {
+      instance.meta.checkedAt = Date.now() - RECONCILE_MS - 60 * 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+    const before = Date.now();
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const after = await runInDurableObject(stub, async (instance, state) => ({
+      checkedAt: state.storage.kv.get('meta').checkedAt,
+      alarm: await state.storage.getAlarm(),
+    }));
+    return { before, ...after };
+  }
+
+  it('an open room registers its channel again', async () => {
+    const { stub, calls, guildId, channelId } = await wiredRoom('2000000000000000030');
+    const { before, checkedAt, alarm } = await checkNow(stub);
+    expect(calls).toEqual([['gateway:0', 'register', guildId, channelId]]);
+    expect((await stub.info()).open).toBe(true);
+    expect(checkedAt).toBeGreaterThanOrEqual(before);
+    expect(alarm).toBe(checkedAt + RECONCILE_MS);
+  });
+
+  it('a check that cannot reach the gateway keeps the room open and waits for the next one', async () => {
+    const { stub, calls } = await wiredRoom('2000000000000000031', new Error('gateway down'));
+    const { before, checkedAt, alarm } = await checkNow(stub);
+    expect(calls.map(([, method]) => method)).toEqual(['register']);
+    expect((await stub.info()).open).toBe(true);
+    expect(checkedAt).toBeGreaterThanOrEqual(before);
+    expect(alarm).toBe(checkedAt + RECONCILE_MS);
+  });
+});
+
+describe('connection limits', () => {
+  const KEY = 'aaaa000011112222';
+  const asClient = (key) => ({ 'X-Quiz-Client': key });
+  const attachments = (stub) =>
+    runInDurableObject(stub, (instance, state) => state.getWebSockets().map((ws) => ws.deserializeAttachment()));
+  const readyStates = (stub) =>
+    runInDurableObject(stub, (instance, state) => state.getWebSockets().map((ws) => ws.readyState));
+  const alarmOf = (stub) => runInDurableObject(stub, (instance, state) => state.storage.getAlarm());
+  const reasonOf = async (client) => {
+    const { code, reason } = await closed(client);
+    return [code, reason];
+  };
+
+  /** Give a room a counter of its own, so connections left open by other tests do not count. */
+  async function ownCounter(stub, name) {
+    await runInDurableObject(stub, (instance) => {
+      const CONNECTIONS = { getByName: () => env.CONNECTIONS.getByName(name) };
+      instance.env = Object.create(instance.env, { CONNECTIONS: { value: CONNECTIONS } });
+    });
+    return env.CONNECTIONS.getByName(name);
+  }
+
+  /** Swap the room's counter for one that records every call; answers maps a method to its reply. */
+  async function recordingCounter(stub, answers = {}) {
+    const calls = [];
+    await runInDurableObject(stub, (instance) => {
+      const method = (name) => async (...args) => {
+        calls.push([name, ...args]);
+        return typeof answers[name] === 'function' ? answers[name]() : answers[name];
+      };
+      const counter = { admit: method('admit'), release: method('release'), dropRoom: method('dropRoom') };
+      instance.env = Object.create(instance.env, { CONNECTIONS: { value: { getByName: () => counter } } });
+    });
+    return calls;
+  }
+
+  /** Make every connection that has not said hello 11 seconds old. */
+  const ageSockets = (stub) =>
+    runInDurableObject(stub, (instance, state) => {
+      for (const ws of state.getWebSockets()) {
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), at: Date.now() - 11_000 });
+      }
+    });
+
+  it('a connection carries its client key and keeps it after hello', async () => {
+    const { stub } = await openTestRoom('client-key');
+    const before = Date.now();
+    const viewer = await connect(stub, asClient(KEY));
+    const [pending] = await attachments(stub);
+    expect(pending).toEqual({ role: 'pending', key: KEY, at: expect.any(Number), id: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+    expect(pending.at).toBeGreaterThanOrEqual(before);
+    await hello(viewer, 'viewer');
+    expect(await attachments(stub)).toEqual([{ ...pending, role: 'viewer', resyncAt: 0 }]);
+
+    await connect(stub); // no key
+    await connect(stub, asClient(KEY));
+    expect(await stub.connectionCounts()).toEqual({ [KEY]: 2, '': 1 });
+    viewer.ws.close(1000, 'bye');
+    await closed(viewer);
+    expect(await stub.connectionCounts()).toEqual({ [KEY]: 1, '': 1 });
+    await stub.end('host');
+    expect(await stub.connectionCounts()).toEqual({});
+  });
+
+  it('a socket that never says hello is closed', async () => {
+    const { stub } = await openTestRoom('no-hello');
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    const before = Date.now();
+    const silent = await connect(stub);
+    const alarm = await alarmOf(stub);
+    expect(alarm).toBeGreaterThanOrEqual(before + HELLO_TIMEOUT_MS);
+    expect(alarm).toBeLessThanOrEqual(Date.now() + HELLO_TIMEOUT_MS);
+
+    await ageSockets(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await reasonOf(silent)).toEqual([1008, 'hello timeout']);
+    // The viewer is as old, but said hello.
+    expect(viewer.closed).toBeNull();
+    expect((await stub.info()).viewers).toBe(1);
+    expect(await alarmOf(stub)).toBeGreaterThan(Date.now() + HELLO_TIMEOUT_MS);
+    await stub.end('host');
+  });
+
+  it('a hello deadline is not missed after an eviction', async () => {
+    const { stub } = await openTestRoom('no-hello-evicted');
+    const silent = await connect(stub, asClient(KEY));
+    await evictDurableObject(stub);
+    expect(await stub.connectionCounts()).toEqual({ [KEY]: 1 });
+    await ageSockets(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await reasonOf(silent)).toEqual([1008, 'hello timeout']);
+    await stub.end('host');
+  });
+
+  it('a socket that ignores its close frame is treated as gone', async () => {
+    const { stub, hostSecret } = await openTestRoom('ignores-close');
+    const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+    const ws = res.webSocket;
+    ws.accept({ allowHalfOpen: true }); // it never answers the close frame
+    await ageSockets(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await readyStates(stub)).toEqual([WebSocket.CLOSING]);
+    expect(await stub.connectionCounts()).toEqual({});
+    // Its passed deadline does not bring the alarm back at once, and what it still sends is dropped.
+    expect(await alarmOf(stub)).toBeGreaterThan(Date.now() + HELLO_TIMEOUT_MS);
+    ws.send(JSON.stringify({ type: 'hello', role: 'host', token: hostSecret }));
+    ws.send(JSON.stringify({ type: 'cmd', id: 'c1', action: 'guess', text: '臺大' }));
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    expect((await stub.info()).found.universities).toBe(0);
+    expect((await attachments(stub)).map((a) => a.role).sort()).toEqual(['closed', 'viewer']);
+    await stub.end('host');
+  });
+
+  it('sockets that ignore their close frame do not keep a room full', async () => {
+    const { stub } = await openTestRoom('room-full');
+    const upgrade = { headers: { Upgrade: 'websocket' } };
+    const silent = await Promise.all(Array.from({ length: MAX_VIEWERS_PER_ROOM }, () => stub.fetch('https://room/ws', upgrade)));
+    for (const { webSocket } of silent) webSocket.accept({ allowHalfOpen: true });
+    expect(await reasonOf(await connect(stub))).toEqual([4001, 'room is full']);
+    await ageSockets(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    await stub.end('host');
+  });
+
+  it('a flooding connection is closed', async () => {
+    const { stub } = await openTestRoom('flood');
+    let counted = 0;
+    await runInDurableObject(stub, (instance) => {
+      const { allow } = instance.messageLimiter;
+      instance.messageLimiter.allow = (...args) => {
+        counted += 1;
+        return allow(...args);
+      };
+    });
+    const other = await connect(stub);
+    await hello(other, 'viewer');
+    counted = 0;
+    const viewer = await connect(stub);
+    await hello(viewer, 'viewer');
+    for (let i = 0; i < CLIENT_MESSAGE_LIMIT - 1; i += 1) send(viewer, { type: 'resync' });
+    await waitFor(() => counted === CLIENT_MESSAGE_LIMIT);
+    expect((await stub.info()).viewers).toBe(2);
+    expect(viewer.closed).toBeNull();
+    send(viewer, { type: 'resync' });
+    expect(await reasonOf(viewer)).toEqual([1008, 'too many messages']);
+    expect(other.closed).toBeNull();
+    await stub.end('host');
+  });
+
+  it('a host may send more messages than a viewer before it is closed', async () => {
+    const { stub, hostSecret } = await openTestRoom('host-flood');
+    try {
+      const host = await connect(stub);
+      await hello(host, 'host', hostSecret);
+      for (let i = 0; i < HOST_MESSAGE_LIMIT - 1; i += 1) send(host, { type: 'resync' });
+      // Not the exact text the runtime answers by itself, so the room counts it.
+      host.ws.send('{ "type": "ping" }');
+      await nextMessage(host, (m) => m.type === 'pong');
+      expect(host.closed).toBeNull();
+      send(host, { type: 'resync' });
+      expect(await reasonOf(host)).toEqual([1008, 'too many messages']);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a connection the room closes is released at once', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('closed-by-room');
+    try {
+      const calls = await recordingCounter(stub, { admit: 'ok' });
+      const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+      const ws = res.webSocket;
+      ws.accept({ allowHalfOpen: true }); // it answers the close frame only below
+      ws.send('not json');
+      const name = roomName(guildId, channelId);
+      await waitFor(() => calls.length === 2);
+      expect(calls).toEqual([['admit', name, KEY], ['release', name, KEY]]);
+      ws.close(1000, 'bye');
+      await waitFor(async () => (await attachments(stub)).length === 0);
+      expect(calls).toHaveLength(2);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a refused connection is logged with its close code, never its key', async () => {
+    const { stub } = await openTestRoom('refusal-log');
+    try {
+      await recordingCounter(stub, { admit: 'ip' });
+      const logs = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        expect(await reasonOf(await connect(stub, asClient(KEY)))).toEqual([4029, 'too many connections']);
+        expect(logs.mock.calls.map((args) => args.join(' '))).toEqual(['[room] refused a connection with 4029 (too many connections)']);
+      } finally {
+        logs.mockRestore();
+      }
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('the alarm forgets the connections that are gone', async () => {
+    const { stub } = await openTestRoom('forget-gone');
+    try {
+      const gone = await connect(stub, asClient(KEY));
+      await hello(gone, 'viewer');
+      send(gone, { type: 'resync' });
+      gone.ws.close(1000, 'bye');
+      await closed(gone);
+      await waitFor(async () => (await attachments(stub)).length === 0);
+      expect(await runInDurableObject(stub, (instance) => instance.released.size)).toBe(1);
+      const pruned = [];
+      await runInDurableObject(stub, (instance) => {
+        for (const name of ['messageLimiter', 'hostMessageLimiter']) {
+          const limiter = instance[name];
+          if (limiter === undefined) continue;
+          const real = limiter.prune;
+          limiter.prune = (now) => {
+            pruned.push(name);
+            return real(now);
+          };
+        }
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(pruned.sort()).toEqual(['hostMessageLimiter', 'messageLimiter']);
+      expect(await runInDurableObject(stub, (instance) => instance.released.size)).toBe(0);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a pending socket whose close fails does not bring the alarm back at once', async () => {
+    const { stub } = await openTestRoom('close-fails');
+    try {
+      await connect(stub, asClient(KEY));
+      await ageSockets(stub);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let attempts = 0;
+      let restore = null;
+      await runInDurableObject(stub, () => {
+        const close = WebSocket.prototype.close;
+        WebSocket.prototype.close = function failingClose() {
+          attempts += 1;
+          throw new Error('close failed');
+        };
+        restore = () => {
+          WebSocket.prototype.close = close;
+        };
+      });
+      try {
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        // An alarm set to the passed deadline would run again at once and try again.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(attempts).toBe(1);
+        expect(await readyStates(stub)).toEqual([WebSocket.OPEN]);
+        expect(await alarmOf(stub)).toBeGreaterThan(Date.now() + HELLO_TIMEOUT_MS);
+        // Released when the room closed it, so the next sync does not count it either.
+        expect(await stub.connectionCounts()).toEqual({});
+      } finally {
+        await runInDurableObject(stub, () => restore());
+        errors.mockRestore();
+      }
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it("the counter's verdict closes the socket", async () => {
+    const { stub, guildId, channelId } = await openTestRoom('verdict');
+    const counter = env.CONNECTIONS.getByName('connections');
+    const setLimits = (changes) =>
+      runInDurableObject(counter, (instance) => {
+        const before = instance.limits;
+        instance.limits = { ...before, ...changes };
+        return before;
+      });
+    const counted = () =>
+      runInDurableObject(counter, (instance) => Object.fromEntries(instance.counts.get(roomName(guildId, channelId)) ?? []));
+    // No early sync: one in the middle could miss the viewer below, admitted but not accepted yet.
+    const limits = await setLimits({ perIp: 0, earlySyncMs: Infinity });
+    try {
+      expect(await reasonOf(await connect(stub, asClient(KEY)))).toEqual([4029, 'too many connections']);
+      await setLimits({ ...limits, total: 0 });
+      expect(await reasonOf(await connect(stub, asClient(KEY)))).toEqual([4001, 'service is full']);
+    } finally {
+      await setLimits(limits);
+    }
+    expect(await counted()).toEqual({});
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    expect(await counted()).toEqual({ [KEY]: 1 });
+    await stub.end('host');
+    expect(await counted()).toEqual({});
+  });
+
+  it('every accepted connection is released once, refused ones never', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('release');
+    const answers = { admit: 'ok' };
+    const calls = await recordingCounter(stub, answers);
+    const name = roomName(guildId, channelId);
+    const left = await connect(stub, asClient(KEY));
+    left.ws.close(1000, 'bye');
+    await closed(left);
+    await waitFor(() => calls.length === 2);
+    expect(calls.splice(0)).toEqual([['admit', name, KEY], ['release', name, KEY]]);
+
+    // An error followed by a close of the same socket.
+    await connect(stub);
+    await runInDurableObject(stub, async (instance, state) => {
+      const [ws] = state.getWebSockets();
+      await instance.webSocketError(ws, new Error('connection reset'));
+      await instance.webSocketClose(ws);
+    });
+    expect(calls.splice(0)).toEqual([['admit', name, null], ['release', name, null]]);
+
+    for (const verdict of ['ip', 'site']) {
+      answers.admit = verdict;
+      await closed(await connect(stub, asClient(KEY)));
+    }
+    expect(calls.splice(0)).toEqual([['admit', name, KEY], ['admit', name, KEY]]);
+
+    // The end drops the whole room instead of releasing each connection.
+    answers.admit = 'ok';
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    await stub.end('host');
+    await closed(viewer);
+    await waitFor(async () => (await attachments(stub)).length === 0);
+    await closed(await connect(stub, asClient(KEY))); // refused with 4004 before the counter is asked
+    expect(calls).toEqual([['admit', name, KEY], ['dropRoom', name]]);
+  });
+
+  it('a connection released after an eviction keeps its key', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('release-evicted');
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    await evictDurableObject(stub);
+    const calls = await recordingCounter(stub);
+    viewer.ws.close(1000, 'bye');
+    await closed(viewer);
+    await waitFor(() => calls.length > 0);
+    expect(calls).toEqual([['release', roomName(guildId, channelId), KEY]]);
+    await stub.end('host');
+  });
+
+  it('browsers that left are gone at once, however slow the counter is', async () => {
+    const { stub, hostSecret, guildId, channelId } = await openTestRoom('slow-release');
+    const waiting = [];
+    const calls = await recordingCounter(stub, {
+      admit: 'ok',
+      release: () => new Promise((resolve) => {
+        waiting.push(resolve);
+      }),
+    });
+    const host = await connect(stub, asClient(KEY));
+    await hello(host, 'host', hostSecret);
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    const stays = await connect(stub, asClient(KEY));
+    await hello(stays, 'viewer');
+    // Per the workerd source, getWebSockets() lists a socket until its webSocketClose has finished.
+    // The runtime of these tests drops it before that, so keep the list as it is now.
+    await runInDurableObject(stub, (instance, state) => {
+      const listed = state.getWebSockets();
+      state.getWebSockets = () => listed;
+    });
+    for (const client of [host, viewer]) {
+      client.ws.close(1000, 'bye');
+      await closed(client);
+    }
+    await waitFor(() => waiting.length === 2);
+    expect(await attachments(stub)).toHaveLength(3);
+
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const { viewers } = await stub.info();
+      await stub.hostCommand({ action: 'guess', text: '臺大' });
+      await nextMessage(stays, (m) => m.type === 'event' && m.kind === 'found');
+      expect({ viewers, logged: errors.mock.calls.map(String) }).toEqual({ viewers: 1, logged: [] });
+      await stub.rotateHostSecret();
+      await stub.end('host');
+      expect((await closed(stays)).code).toBe(4004);
+      expect(errors.mock.calls).toEqual([]);
+    } finally {
+      errors.mockRestore();
+      await runInDurableObject(stub, (instance, state) => {
+        waiting.forEach((resolve) => resolve());
+        delete state.getWebSockets;
+      });
+    }
+    await waitFor(async () => (await attachments(stub)).length === 0);
+    const name = roomName(guildId, channelId);
+    expect(calls.filter(([method]) => method !== 'admit')).toEqual([
+      ['release', name, KEY], ['release', name, KEY], ['dropRoom', name],
+    ]);
+  });
+
+  it('a flooding viewer who ignores the close frame gets no more events', async () => {
+    const { stub } = await openTestRoom('flood-ignored');
+    const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+    const ws = res.webSocket;
+    ws.accept({ allowHalfOpen: true }); // it never answers the close frame
+    ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
+    for (let i = 0; i < CLIENT_MESSAGE_LIMIT; i += 1) ws.send(JSON.stringify({ type: 'resync' }));
+    await waitFor(async () => (await readyStates(stub))[0] === WebSocket.CLOSING);
+    expect((await attachments(stub))[0].role).toBe('viewer');
+
+    const errors = vi.spyOn(console, 'error');
+    try {
+      const { viewers } = await stub.info();
+      await stub.hostCommand({ action: 'guess', text: '臺大' });
+      expect({ viewers, logged: errors.mock.calls.map(String) }).toEqual({ viewers: 0, logged: [] });
+    } finally {
+      errors.mockRestore();
+    }
+    await stub.end('host');
+  });
+
+  it('a close that arrives after the room ended and was evicted releases nothing', async () => {
+    const { stub } = await openTestRoom('release-ended');
+    const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+    res.webSocket.accept({ allowHalfOpen: true }); // it answers the close frame only below
+    await stub.end('host');
+    await evictDurableObject(stub);
+    const calls = await recordingCounter(stub);
+    expect(await attachments(stub)).toHaveLength(1);
+    res.webSocket.close(1000, 'bye');
+    await waitFor(async () => (await attachments(stub)).length === 0);
+    expect(calls).toEqual([]);
+  });
+
+  it('a room that ends while a connection is being admitted gives the count back', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('admit-race');
+    let admit = null;
+    const calls = await recordingCounter(stub, {
+      admit: () => new Promise((resolve) => {
+        admit = () => resolve('ok');
+      }),
+    });
+    const connecting = connect(stub, asClient(KEY));
+    await waitFor(() => admit !== null);
+    await stub.end('host');
+    await runInDurableObject(stub, () => admit());
+    expect((await closed(await connecting)).code).toBe(4004);
+    const name = roomName(guildId, channelId);
+    expect(calls).toEqual([['admit', name, KEY], ['dropRoom', name], ['release', name, KEY]]);
+  });
+
+  it('a counter that fails keeps nobody out', async () => {
+    const { stub } = await openTestRoom('counter-down');
+    const fail = () => {
+      throw new Error('counter is down');
+    };
+    await recordingCounter(stub, { admit: fail, release: fail, dropRoom: fail });
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    const other = await connect(stub, asClient(KEY));
+    other.ws.close(1000, 'bye');
+    expect((await closed(other)).code).toBe(1000);
+    await stub.end('host');
+    expect((await closed(viewer)).code).toBe(4004);
+    expect((await stub.info()).ending).toBe(false);
+  });
+
+  it('ending a room drops its count', async () => {
+    const { stub } = await openTestRoom('count-dropped');
+    const counter = await ownCounter(stub, 'count-dropped');
+    const viewer = await connect(stub, asClient(KEY));
+    await hello(viewer, 'viewer');
+    await connect(stub);
+    expect(await counter.status()).toEqual({ total: 2, rooms: 1 });
+    await stub.end('host');
+    expect((await counter.status()).total).toBe(0);
+    // The closes of its sockets that arrive later do not release anything again.
+    await closed(viewer);
+    await waitFor(async () => (await attachments(stub)).length === 0);
+    expect(await counter.status()).toEqual({ total: 0, rooms: 0 });
   });
 });

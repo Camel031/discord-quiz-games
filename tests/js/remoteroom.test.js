@@ -233,6 +233,18 @@ test('a full room retries after thirty seconds', () => {
   assert.deepEqual(statuses.at(-1), ['人數已滿，稍後自動重試', 'off']);
 });
 
+test('too many connections from one network waits and retries', () => {
+  const { room, waits, socket } = setup();
+  const statuses = [];
+  room.onStatus((text, kind) => statuses.push([text, kind]));
+  socket().open();
+  socket().drop(4029);
+  assert.equal(waits.at(-1).ms, 30000);
+  assert.deepEqual(statuses.at(-1), ['這個網路的連線數已達上限，稍後自動重試', 'off']);
+  waits.at(-1).fn();
+  assert.equal(FakeWebSocket.instances.length, 2);
+});
+
 test('a stale host link falls back to viewer', () => {
   const { room, waits, socket } = setup({ token: 'old' });
   const statuses = [];

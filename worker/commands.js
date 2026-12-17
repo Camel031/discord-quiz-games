@@ -2,6 +2,7 @@ import { GAMES } from './games.js';
 
 export const PERMISSIONS = {
   ADMINISTRATOR: 8n,
+  MANAGE_GUILD: 32n,
   MANAGE_CHANNELS: 16n,
   ADD_REACTIONS: 64n,
   VIEW_CHANNEL: 1024n,
@@ -16,7 +17,9 @@ export const REQUIRED_BOT_PERMISSIONS = [
   { bit: PERMISSIONS.READ_MESSAGE_HISTORY, name: 'Read Message History' },
 ];
 
+const SUBCOMMAND = 1;
 const STRING_OPTION = 3;
+const ROLE_OPTION = 8;
 const choices = () => GAMES.map(({ title, key }) => ({ name: title, value: key }));
 const gameOption = (required) => ({
   type: STRING_OPTION,
@@ -25,13 +28,58 @@ const gameOption = (required) => ({
   required,
   choices: choices(),
 });
-const HOST_ONLY = '16';
+const scoreOption = (required) => ({
+  type: STRING_OPTION,
+  name: 'game',
+  description: 'Which game, or all',
+  required,
+  choices: [...choices(), { name: 'All games', value: 'all' }],
+});
+const MANAGE_SERVER_ONLY = '32';
+
+// Where a command can be used (Discord applies both only to global commands): the bot is
+// installed to servers only (integration type GUILD_INSTALL 0), and only /help and /profile
+// also answer in a direct message with the bot (context BOT_DM 1; GUILD is 0).
+const GUILD_INSTALL = 0;
+const GUILD = 0;
+const BOT_DM = 1;
+const IN_SERVERS = { integration_types: [GUILD_INSTALL], contexts: [GUILD] };
+const IN_SERVERS_AND_DM = { integration_types: [GUILD_INSTALL], contexts: [GUILD, BOT_DM] };
 
 export const COMMANDS = [
-  { name: 'start', description: 'Open a quiz room in this channel', default_member_permissions: HOST_ONLY, options: [gameOption(false)] },
-  { name: 'end', description: 'End the quiz room in this channel', default_member_permissions: HOST_ONLY },
-  { name: 'game', description: 'Switch the game in this channel', default_member_permissions: HOST_ONLY, options: [gameOption(true)] },
-  { name: 'host', description: 'Get a new host link for this channel', default_member_permissions: HOST_ONLY },
-  { name: 'rooms', description: 'List the quiz rooms running in this server' },
-  { name: 'help', description: 'Show the quiz commands' },
+  { name: 'start', description: 'Open a quiz room in this channel', options: [gameOption(false)], ...IN_SERVERS },
+  { name: 'end', description: 'End the quiz room in this channel', ...IN_SERVERS },
+  { name: 'game', description: 'Switch the game in this channel', options: [gameOption(true)], ...IN_SERVERS },
+  { name: 'host', description: 'Get a new host link for this channel', ...IN_SERVERS },
+  { name: 'rooms', description: 'List the quiz rooms running in this server', ...IN_SERVERS },
+  { name: 'rank', description: "Show this server's leaderboard", options: [scoreOption(false)], ...IN_SERVERS },
+  {
+    name: 'reset',
+    description: "Reset this server's scores",
+    default_member_permissions: MANAGE_SERVER_ONLY,
+    options: [scoreOption(true)],
+    ...IN_SERVERS,
+  },
+  {
+    name: 'settings',
+    description: 'Show or change the settings of this server',
+    default_member_permissions: MANAGE_SERVER_ONLY,
+    options: [
+      { type: SUBCOMMAND, name: 'show', description: "Show this server's quiz settings" },
+      {
+        type: SUBCOMMAND,
+        name: 'host-role',
+        description: 'Set or clear the role that may host',
+        options: [{ type: ROLE_OPTION, name: 'role', description: 'The role that may host', required: false }],
+      },
+    ],
+    ...IN_SERVERS,
+  },
+  {
+    name: 'profile',
+    description: 'Manage your quiz data',
+    options: [{ type: SUBCOMMAND, name: 'delete', description: 'Delete your quiz scores in every server' }],
+    ...IN_SERVERS_AND_DM,
+  },
+  { name: 'help', description: 'Show the quiz commands', ...IN_SERVERS_AND_DM },
 ];

@@ -149,6 +149,27 @@ body {
 .summary ol { margin: 0; padding-left: 1.6em; }
 .summary li { padding: 2px 0; }
 
+/* Public room: links to the policy pages, below the game. */
+.public-footer {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  padding: 0 8px;
+  background: var(--bar);
+}
+.public-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 12px;
+  color: var(--bar-text);
+  font-size: 13px;
+  text-decoration: none;
+}
+.public-footer a:hover { color: #ffffff; text-decoration: underline; }
+.public-footer a:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+
 @media (prefers-reduced-motion: no-preference) {
   .tab { transition: background-color 120ms ease-out, color 120ms ease-out; }
 }

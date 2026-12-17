@@ -750,10 +750,10 @@
     "source": "https://www.openstreetmap.org/node/11060941097 (OSM address point: house; 西門路二段25巷 1號)"
   },
   "LH-S-029": {
-    "lat": 23.001654,
-    "lon": 120.1941534,
+    "lat": 22.996336,
+    "lon": 120.2103621,
     "precision": "venue",
-    "source": "https://www.openstreetmap.org/node/11060964996 (OSM address point: house; 臨安路一段 234號)"
+    "source": "https://www.openstreetmap.org/node/11060961539 (OSM address point: house; 中山路 153號)"
   },
   "LH-S-030": {
     "lat": 22.998893,

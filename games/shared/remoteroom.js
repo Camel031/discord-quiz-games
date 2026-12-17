@@ -19,6 +19,7 @@ const CLOSE_ABNORMAL = 1006;
 const CLOSE_FULL = 4001;
 const CLOSE_BAD_HOST = 4003;
 const CLOSE_GONE = 4004;
+const CLOSE_TOO_MANY = 4029;
 
 const STATUS = {
   connecting: ['連線中', ''],
@@ -26,6 +27,7 @@ const STATUS = {
   reconnecting: ['重新連線中…', 'off'],
   ended: ['房間已結束', 'off'],
   full: ['人數已滿，稍後自動重試', 'off'],
+  tooMany: ['這個網路的連線數已達上限，稍後自動重試', 'off'],
   badHost: ['主持人網址已失效，改用觀眾模式', 'off'],
   demoted: ['已連線（觀眾模式）', 'on'], // connected again after the host link went stale
 };
@@ -213,6 +215,9 @@ export function createRemoteRoom({
       setStatus(STATUS.ended);
     } else if (code === CLOSE_FULL) {
       setStatus(STATUS.full);
+      retryIn(FULL_RETRY_MS);
+    } else if (code === CLOSE_TOO_MANY) {
+      setStatus(STATUS.tooMany);
       retryIn(FULL_RETRY_MS);
     } else if (code === CLOSE_BAD_HOST) {
       hostToken = null;

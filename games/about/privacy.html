@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>隱私權政策｜Discord 猜謎遊戲</title>
+  <link rel="stylesheet" href="/about/about.css">
+</head>
+<body>
+  <p class="draft">草稿，尚未生效</p>
+  <header>
+    <nav class="pages" aria-label="政策與資料來源">
+      <a href="/about/privacy.html" aria-current="page">隱私權政策</a>
+      <a href="/about/terms.html">服務條款</a>
+      <a href="/about/credits.html">資料來源</a>
+    </nav>
+  </header>
+  <main>
+    <h1>隱私權政策</h1>
+    <p>「Discord 猜謎遊戲」包含一個 Discord bot 和它的網頁，以下稱為本服務。這份政策說明本服務保存哪些資料、誰看得到、保存多久，以及怎麼刪除。</p>
+
+    <section id="operator">
+      <h2>營運者</h2>
+      <p>本服務由 Camel 營運。對隱私或個人資料有任何問題，請寫信到 <a href="mailto:contact@camel0311.dev">contact@camel0311.dev</a>。</p>
+    </section>
+
+    <section id="data">
+      <h2>保存的資料</h2>
+
+      <h3>分數</h3>
+      <p>在開了房間的頻道作答之後，不論答對或答錯，資料庫都會依伺服器和遊戲保存這些資料：</p>
+      <ul>
+        <li>你的 Discord 使用者 ID，以及伺服器 ID。</li>
+        <li>你的伺服器暱稱。沒有設定暱稱時，保存 Discord 的顯示名稱或使用者名稱。</li>
+        <li>四個累計數字：分數、答對次數、作答次數、答到已解鎖答案的次數。</li>
+        <li>最後更新的時間。</li>
+      </ul>
+
+      <h3>伺服器設定</h3>
+      <p>管理員指定哪個身分組可以主持時，保存伺服器 ID、身分組 ID 和更新時間。</p>
+
+      <h3>房間紀錄</h3>
+      <p>每次開房間會留下一筆紀錄，內容是房間碼（觀眾網址最後的那段代碼）、伺服器 ID、頻道 ID、開場者的 Discord 使用者 ID，以及開始與結束時間。</p>
+
+      <h3>進行中的房間</h3>
+      <p>房間進行時，另外保存這些資料：</p>
+      <ul>
+        <li>玩家的 Discord 使用者 ID、名稱和本場成績。</li>
+        <li>已解鎖的答案、解鎖時間和答題者的名稱。</li>
+        <li>每個遊戲最近六筆作答的名稱與文字，答錯的也包括在內。</li>
+        <li>最近處理過的訊息 ID，用來避免同一則訊息計算兩次，以及在訊息上加表情反應。</li>
+      </ul>
+
+      <h3>聊天訊息</h3>
+      <p>玩家在頻道打字作答，所以 bot 需要讀取訊息內容。只要任何一個伺服器有房間在進行，Discord 就會把 bot 看得到的頻道訊息傳給本服務。沒有開房間的頻道，訊息收到後直接捨棄，不會保存。</p>
+      <p>開了房間的頻道，文字像答案的訊息會當成作答。聊天時打的短句也可能被當成作答，並出現在上面說的最近六筆作答裡。其他訊息的內容不會保存。</p>
+
+      <h3>封鎖名單</h3>
+      <p>營運者限制某個伺服器或使用者時，保存伺服器 ID 或使用者 ID、限制的原因和加入時間。</p>
+
+      <h3>網頁連線</h3>
+      <p>打開房間網頁時，本服務會把 IP 位址換算成一段簡短的雜湊值（IPv6 只用前半段換算）。雜湊值只用來計算同一個網路開了幾條連線，連線關閉後通常在五分鐘內清除。IP 位址和雜湊值都不寫入資料庫。雜湊值不是匿名資料，仍有可能推回原本的 IP 位址。</p>
+      <p>打開主持人網址時，網頁會把主持人密鑰存在那個瀏覽器分頁的 sessionStorage，關掉分頁就會清除。除此之外，本服務的網頁不在瀏覽器存資料，也不設定 cookie。</p>
+
+      <h3>錯誤紀錄</h3>
+      <p>程式出錯時會輸出錯誤紀錄，裡面可能有伺服器、頻道或訊息的 ID。錯誤紀錄不會保存在 Cloudflare，只有營運者即時查看時看得到。營運者觀察服務狀況時，可能把即時紀錄暫存在自己的電腦，裡面也可能有連線的 IP 位址，整理完數字就刪除。</p>
+    </section>
+
+    <section id="visibility">
+      <h2>誰看得到</h2>
+      <ul>
+        <li>拿到觀眾網址的人，不必登入就看得到玩家的名稱、最近的作答和本場排行。bot 開房間時會把觀眾網址貼在頻道裡，看得到的人都可能再轉貼出去。</li>
+        <li>同一個頻道的人，看得到玩家在頻道裡打的答案，以及 bot 貼出的本場成績。</li>
+        <li>同一個伺服器的人，都可以在其他頻道用 <code>/rank</code> 查看伺服器排行，內容有玩家名稱、分數、答對與作答次數，以及答到已解鎖答案的次數。看不到遊戲頻道的人也能用。</li>
+        <li>營運者為了維護服務，看得到本服務保存的所有資料。</li>
+      </ul>
+      <p>網頁和排行只顯示名稱，不顯示 Discord 使用者 ID。房間進行時，請不要在那個頻道打不想公開的內容。</p>
+    </section>
+
+    <section id="retention">
+      <h2>保存多久</h2>
+      <ul>
+        <li>分數：保存到伺服器管理員用 <code>/reset</code> 重設、你用 <code>/profile delete</code> 刪除，或 bot 被移出伺服器。</li>
+        <li>伺服器設定：保存到 bot 被移出伺服器。管理員可以隨時更換或清除主持的身分組。</li>
+        <li>房間紀錄：永久保存，用途是讓營運者查看房間歷史和追查問題。bot 被移出伺服器時才會刪除。</li>
+        <li>進行中的房間：房間結束時刪除，只留下成績摘要。房間閒置 30 分鐘，或開場滿 12 小時，就會自動結束。</li>
+        <li>成績摘要：內容是每個遊戲的解鎖數量，以及前十名的名稱與成績，沒有使用者 ID。保存到同一個頻道開了新房間，或 bot 被移出伺服器。</li>
+        <li>封鎖名單：保存到營運者解除限制。</li>
+      </ul>
+    </section>
+
+    <section id="deletion">
+      <h2>怎麼刪除</h2>
+
+      <h3>刪除自己的資料</h3>
+      <p>在有 bot 的伺服器，或在與 bot 的私訊裡使用 <code>/profile delete</code>，會刪除你在所有伺服器的分數，並把你的使用者 ID 從所有房間紀錄拿掉。之後再作答，會重新開始累計分數。</p>
+      <p>這個指令不會刪除以下資料：</p>
+      <ul>
+        <li>進行中房間的網頁上已經出現的名稱、作答與本場得分。房間結束時才會刪除。</li>
+        <li>已結束房間的成績摘要裡的名稱。摘要沒有使用者 ID，所以無法判斷哪一個名稱是你。</li>
+        <li>封鎖名單裡的紀錄。</li>
+        <li>bot 已經貼在 Discord 頻道的訊息。</li>
+      </ul>
+
+      <h3>刪除伺服器的資料</h3>
+      <ul>
+        <li>有「管理伺服器」權限的成員可以用 <code>/reset</code>，刪除這個伺服器某個遊戲或全部遊戲的分數。</li>
+        <li>把 bot 移出伺服器，會刪除這個伺服器的分數、設定、房間紀錄和成績摘要。封鎖名單裡的紀錄不會刪除。</li>
+      </ul>
+      <p>移出 bot 之後，資料不一定會立刻刪除，也沒有固定期限。沒有任何房間在進行時，bot 不會連到 Discord，要等下次連線才會發現自己已經被移出。房間紀錄很多時，會分成幾次刪除。想先確定分數已刪除，可以在移出前使用 <code>/reset</code>。</p>
+
+      <h3>寫信給營運者</h3>
+      <p>不能使用指令，或想詢問其他資料的刪除方式，請寫信到 <a href="mailto:contact@camel0311.dev">contact@camel0311.dev</a>。</p>
+
+      <h3>還原點</h3>
+      <p>刪除之後，Cloudflare 的還原點仍會保留舊資料一段時間，最多 30 天。</p>
+    </section>
+
+    <section id="third-parties">
+      <h2>第三方服務</h2>
+      <p>使用本服務時，以下服務也會依各自的政策處理你的資料：</p>
+      <ul>
+        <li>Discord：處理你在 Discord 上的帳號、訊息和指令。見 <a href="https://discord.com/privacy">Discord 隱私權政策</a>。</li>
+        <li>Cloudflare：本服務的網頁、程式和資料庫都放在 Cloudflare，遊戲網頁也從 Cloudflare 的 cdnjs 載入程式。打開網頁時，Cloudflare 會處理 IP 位址等連線資料。見 <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare 隱私權政策</a>。</li>
+        <li>Google Fonts：遊戲網頁從 Google 載入字型，所以 Google 會收到你的 IP 位址和瀏覽器資訊。見 <a href="https://policies.google.com/privacy?hl=zh-TW">Google 隱私權政策</a>。</li>
+        <li>jsDelivr：遊戲網頁從 jsDelivr 載入程式，所以 jsDelivr 會收到你的 IP 位址和瀏覽器資訊。見 <a href="https://www.jsdelivr.com/terms/privacy-policy">jsDelivr 隱私權政策</a>。</li>
+      </ul>
+      <p>寄到聯絡信箱的信，由 Cloudflare 轉寄到營運者的 Gmail 信箱，並保存在那裡。</p>
+    </section>
+
+    <section id="changes">
+      <h2>政策變更</h2>
+      <p>這份政策有變更時，會更新這一頁的內容和生效日期。</p>
+      <p>生效日期：<span class="owner">待擁有者填寫</span></p>
+    </section>
+  </main>
+</body>
+</html>

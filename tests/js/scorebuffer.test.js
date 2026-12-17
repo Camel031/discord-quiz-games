@@ -1,0 +1,130 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  batchApplied,
+  batchFailed,
+  dropScores,
+  newScoreBuffer,
+  nextFlushAt,
+  recordPending,
+  takeBatch,
+} from '../../worker/scorebuffer.js';
+
+const correct = { gained: 1, status: 'correct' };
+const wrong = { gained: 0, status: 'wrong' };
+const stats = (name, points, right, attempts, repeats = 0) => ({ name, points, correct: right, attempts, repeats });
+
+test('a new buffer has nothing to write', () => {
+  const buffer = newScoreBuffer();
+  assert.deepEqual(buffer, { nextSeq: 1, pending: {}, inflight: null, dueAt: null, retryAt: null });
+  assert.equal(takeBatch(buffer), null);
+  assert.equal(nextFlushAt(buffer), null);
+});
+
+test('recordPending sets dueAt once', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  recordPending(buffer, 'universities', 'u1', 'alice', wrong, 5000);
+  assert.equal(buffer.dueAt, 10_000);
+  assert.deepEqual(buffer.pending, { universities: { u1: stats('alice', 1, 1, 2) } });
+});
+
+test('takeBatch moves pending to inflight', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  const batch = takeBatch(buffer);
+  assert.deepEqual(batch, { seq: 1, games: { universities: { u1: stats('alice', 1, 1, 1) } } });
+  assert.equal(buffer.inflight, batch);
+  assert.equal(buffer.nextSeq, 2);
+  assert.deepEqual(buffer.pending, {});
+  assert.equal(buffer.dueAt, null);
+  // The buffer is stored with the room as it is.
+  assert.deepEqual(JSON.parse(JSON.stringify(buffer)), buffer);
+});
+
+test('takeBatch returns the same inflight until it is applied', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  const first = structuredClone(takeBatch(buffer));
+  recordPending(buffer, 'universities', 'u2', 'bob', correct, 1000);
+  assert.deepEqual(takeBatch(buffer), first);
+  assert.equal(buffer.nextSeq, 2);
+
+  batchApplied(buffer);
+  assert.equal(buffer.inflight, null);
+  assert.deepEqual(takeBatch(buffer), { seq: 2, games: { universities: { u2: stats('bob', 1, 1, 1) } } });
+  batchApplied(buffer);
+  assert.equal(takeBatch(buffer), null);
+});
+
+test('takeBatch with only empty games returns null and nothing stays due', () => {
+  const buffer = { ...newScoreBuffer(), pending: { universities: {} }, dueAt: 5000 };
+  assert.equal(takeBatch(buffer), null);
+  assert.deepEqual(buffer, newScoreBuffer());
+});
+
+test('batchFailed sets retryAt', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  const batch = structuredClone(takeBatch(buffer));
+  batchFailed(buffer, 20_000);
+  assert.equal(buffer.retryAt, 80_000);
+  assert.deepEqual(buffer.inflight, batch);
+  batchApplied(buffer);
+  assert.equal(buffer.retryAt, null);
+});
+
+test('dropScores removes a game or a user from pending and inflight', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  recordPending(buffer, 'festivals', 'u1', 'alice', correct, 0);
+  recordPending(buffer, 'festivals', 'u2', 'bob', correct, 0);
+  takeBatch(buffer);
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 1000);
+  recordPending(buffer, 'universities', 'u2', 'bob', correct, 1000);
+  recordPending(buffer, 'festivals', 'u2', 'bob', correct, 1000);
+
+  dropScores(buffer, { game: 'festivals' });
+  assert.deepEqual(buffer.inflight, { seq: 1, games: { universities: { u1: stats('alice', 1, 1, 1) } } });
+  assert.deepEqual(buffer.pending, {
+    universities: { u1: stats('alice', 1, 1, 1), u2: stats('bob', 1, 1, 1) },
+  });
+
+  // The inflight batch held only u1, so it is gone; its seq is not used again.
+  dropScores(buffer, { userId: 'u1' });
+  assert.equal(buffer.inflight, null);
+  assert.deepEqual(buffer.pending, { universities: { u2: stats('bob', 1, 1, 1) } });
+  assert.equal(buffer.dueAt, 11_000);
+  assert.equal(takeBatch(buffer).seq, 2);
+});
+
+test('dropScores that empties the buffer leaves nothing due', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  takeBatch(buffer);
+  batchFailed(buffer, 10_000);
+  recordPending(buffer, 'festivals', 'u1', 'alice', correct, 20_000);
+  dropScores(buffer, { userId: 'u1' });
+  assert.deepEqual(buffer, { ...newScoreBuffer(), nextSeq: 2 });
+  assert.equal(nextFlushAt(buffer), null);
+});
+
+test('nextFlushAt picks the earliest', () => {
+  assert.equal(nextFlushAt(newScoreBuffer()), null);
+  assert.equal(nextFlushAt({ ...newScoreBuffer(), dueAt: 5000 }), 5000);
+  assert.equal(nextFlushAt({ ...newScoreBuffer(), retryAt: 7000 }), 7000);
+  assert.equal(nextFlushAt({ ...newScoreBuffer(), dueAt: 5000, retryAt: 3000 }), 3000);
+});
+
+test('a failed batch is retried before the pending scores are due', () => {
+  // The pending scores go only after the failed batch, so an earlier due time must not
+  // bring the retry forward (that would try D1 again at every alarm).
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  takeBatch(buffer);
+  batchFailed(buffer, 10_000);
+  recordPending(buffer, 'universities', 'u2', 'bob', correct, 20_000);
+  assert.equal(buffer.dueAt, 30_000);
+  assert.equal(nextFlushAt(buffer), 70_000);
+  assert.equal(takeBatch(buffer).seq, 1);
+});
