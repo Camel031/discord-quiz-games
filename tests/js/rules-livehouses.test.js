@@ -19,9 +19,9 @@ test('a brand name alone returns a hint, never an answer', () => {
   }
 });
 test('unknown text is no match', () => assert.equal(rules.match(index, '不存在的場地'), null));
-test('ids keep file order and count 143', () => {
+test('ids keep file order and count 138', () => {
   const ids = rules.ids(index);
-  assert.equal(ids.length, 143);
+  assert.equal(ids.length, 138);
   assert.deepEqual(ids, answers.venues.map((venue) => venue.id));
 });
 test('every venue is worth one counted point', () => {

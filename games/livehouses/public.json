@@ -840,22 +840,6 @@
   "lon": 120.1946438
  },
  {
-  "id": "LH-S-009",
-  "category": "livehouse",
-  "category_label": "Live house",
-  "city": "嘉義市",
-  "lat": 23.4796272,
-  "lon": 120.456738
- },
- {
-  "id": "LH-S-010",
-  "category": "livehouse",
-  "category_label": "Live house",
-  "city": "屏東縣",
-  "lat": 22.6790859,
-  "lon": 120.4820499
- },
- {
   "id": "LH-S-011",
   "category": "livehouse",
   "category_label": "Live house",
@@ -960,36 +944,12 @@
   "lon": 120.2999395
  },
  {
-  "id": "LH-S-024",
-  "category": "bar",
-  "category_label": "有固定演出的酒吧或咖啡廳",
-  "city": "高雄市",
-  "lat": 22.6328849,
-  "lon": 120.3167773
- },
- {
-  "id": "LH-S-025",
-  "category": "bar",
-  "category_label": "有固定演出的酒吧或咖啡廳",
-  "city": "高雄市",
-  "lat": 22.6176953,
-  "lon": 120.2965481
- },
- {
   "id": "LH-S-026",
   "category": "bar",
   "category_label": "有固定演出的酒吧或咖啡廳",
   "city": "臺南市",
   "lat": 22.9817998,
   "lon": 120.1877753
- },
- {
-  "id": "LH-S-027",
-  "category": "bar",
-  "category_label": "有固定演出的酒吧或咖啡廳",
-  "city": "臺南市",
-  "lat": 22.998893,
-  "lon": 120.20764
  },
  {
   "id": "LH-S-028",
@@ -1004,8 +964,8 @@
   "category": "bar",
   "category_label": "有固定演出的酒吧或咖啡廳",
   "city": "臺南市",
-  "lat": 23.001654,
-  "lon": 120.1941534
+  "lat": 22.996336,
+  "lon": 120.2103621
  },
  {
   "id": "LH-S-030",
