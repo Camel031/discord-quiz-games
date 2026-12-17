@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { globalDay, globalRows, newGlobalState, notePlayer } from '../../worker/globalcredit.js';
+import { globalDay, globalRows, newGlobalState, notePlayer, qualifies, scoreCopy } from '../../worker/globalcredit.js';
 
 const stats = (points, correct, attempts = correct, repeats = 0) => ({ name: 'n', points, correct, attempts, repeats });
 const everyone = new Set(['u1', 'u2', 'u3']);
@@ -27,6 +27,26 @@ test('notePlayer adds a player once', () => {
   assert.equal(notePlayer(state, 'u1'), false);
   assert.equal(notePlayer(state, 'u2'), true);
   assert.deepEqual(state.players, ['u1', 'u2']);
+});
+
+test('a room qualifies with its third player', () => {
+  assert.equal(qualifies(stateWith('u1', 'u2')), false);
+  assert.equal(qualifies(stateWith('u1', 'u2', 'u3')), true);
+});
+
+test('scoreCopy keeps only the points and correct guesses of a tally', () => {
+  const tally = { universities: { u1: stats(2, 2, 5, 1) }, festivals: { u2: stats(1, 1) } };
+  const copy = scoreCopy(tally);
+  assert.deepEqual(copy, {
+    universities: { u1: { points: 2, correct: 2 } },
+    festivals: { u2: { points: 1, correct: 1 } },
+  });
+  // It stands in for the tally once the room has dropped it.
+  const state = stateWith('u1', 'u2', 'u3');
+  assert.deepEqual(globalRows({ state, tally: copy, eligible: true, publicIds: everyone }).rows, [
+    { userId: 'u1', game: 'universities', points: 2, correct: 2 },
+    { userId: 'u2', game: 'festivals', points: 1, correct: 1 },
+  ]);
 });
 
 test('fewer than three players give no rows', () => {

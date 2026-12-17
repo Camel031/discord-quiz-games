@@ -8,6 +8,7 @@ import { GLOBAL_DAY_OFFSET_MS, GLOBAL_MIN_PLAYERS } from './limits.js';
  * - credited: { <game>: { <userId>: { points, correct } } }, how far the room's tally was looked at
  *   for the leaderboard. Points past it are new; points up to it went to the leaderboard, or were
  *   left out for good because the player was private or the server had the leaderboard off.
+ * - endTally: only in an ending room, scoreCopy of the tally it dropped, for its last write.
  */
 
 /** The leaderboard day of a time, as 'YYYY-MM-DD'; a day starts at midnight in Taipei. */
@@ -26,6 +27,19 @@ export function notePlayer(state, userId) {
   return true;
 }
 
+/** Whether enough players answered correctly for the room's points to count. */
+export function qualifies(state) {
+  return state.players.length >= GLOBAL_MIN_PLAYERS;
+}
+
+/** A copy of a tally with only what globalRows reads: { <game>: { <userId>: { points, correct } } }. */
+export function scoreCopy(tally) {
+  return Object.fromEntries(Object.entries(tally).map(([game, players]) => [
+    game,
+    Object.fromEntries(Object.entries(players).map(([userId, { points, correct }]) => [userId, { points, correct }])),
+  ]));
+}
+
 /**
  * The leaderboard rows the tally adds since the last call, and the credited to store with them.
  * Each row is { userId, game, points, correct }: the player's growth past credited, given only
@@ -34,7 +48,7 @@ export function notePlayer(state, userId) {
  * GLOBAL_MIN_PLAYERS nothing is passed over and credited comes back as it was. The state is not changed.
  */
 export function globalRows({ state, tally, eligible, publicIds }) {
-  if (state.players.length < GLOBAL_MIN_PLAYERS) return { rows: [], credited: state.credited };
+  if (!qualifies(state)) return { rows: [], credited: state.credited };
   const rows = [];
   const credited = {};
   for (const [game, players] of Object.entries(tally)) {

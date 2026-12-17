@@ -950,14 +950,14 @@ describe('room scores in D1', () => {
 // Every room here ends in a finally: this file's D1 is close to MAX_ROOMS_TOTAL open rooms.
 describe('room scores on the cross-server leaderboard', () => {
   /**
-   * An open room and three public players with IDs of its own (global_scores is kept per player,
-   * not per server). The server has the leaderboard on unless told otherwise.
+   * An open room and count (at most four) public players with IDs of its own (global_scores is
+   * kept per player, not per server). The server has the leaderboard on unless told otherwise.
    */
-  async function leaderboardRoom(name, { leaderboard = true } = {}) {
+  async function leaderboardRoom(name, { leaderboard = true, count = 3 } = {}) {
     const room = await openTestRoom(name);
     const now = Date.now();
     if (leaderboard) await setLeaderboard(env.DB, room.guildId, true, now);
-    const players = ['a', 'b', 'c'].map((p) => `${name}-${p}`);
+    const players = ['a', 'b', 'c', 'd'].slice(0, count).map((p) => `${name}-${p}`);
     for (const userId of players) await setProfile(env.DB, userId, { isPublic: true, displayName: userId }, now);
     return { ...room, players };
   }
@@ -979,6 +979,27 @@ describe('room scores on the cross-server leaderboard', () => {
         instance.env = realEnv;
       });
     }
+    await stub.end('host');
+  }
+
+  /** Swap the room's env for one whose read of the server settings fails; an eviction undoes it. */
+  async function failSettingsReads(stub) {
+    await runInDurableObject(stub, (instance) => {
+      const realEnv = instance.env;
+      const db = {
+        prepare: (sql) => {
+          if (sql.includes('FROM guild_settings')) throw new Error('D1 read is down');
+          return realEnv.DB.prepare(sql);
+        },
+        batch: (statements) => realEnv.DB.batch(statements),
+      };
+      instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+    });
+  }
+
+  // An eviction gives the room its real env back; an ended room's end() only returns its summary.
+  async function endForGood(stub) {
+    await evictDurableObject(stub);
     await stub.end('host');
   }
 
@@ -1135,6 +1156,135 @@ describe('room scores on the cross-server leaderboard', () => {
       expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1 });
     } finally {
       await endRoom(stub, realEnv);
+    }
+  });
+
+  it('a room below three players reads no settings or profiles', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('global-small');
+    const [u1, u2, u3] = players;
+    const queries = [];
+    try {
+      await runInDurableObject(stub, (instance) => {
+        const realEnv = instance.env;
+        const db = {
+          prepare: (sql) => {
+            queries.push(sql);
+            return realEnv.DB.prepare(sql);
+          },
+          batch: (statements) => realEnv.DB.batch(statements),
+        };
+        instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+      });
+      const reads = () => queries.filter((sql) => /FROM (guild_settings|profiles)\b/.test(sql));
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await flushNow(stub);
+      expect(await universityTop(guildId)).toHaveLength(2);
+      expect(reads()).toEqual([]);
+
+      await chat('m3', '師大', u3, 'carol');
+      await flushNow(stub);
+      expect(reads()).toHaveLength(2);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  // Ruling P-B11: an ending room keeps the tally's points (without names) for its last write.
+  it('a room that ends at once credits the points of its last scores', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('end-at-once');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await stub.end('command');
+      expect(await universityTop(guildId)).toHaveLength(3);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('an answer after the last flush and before the end is credited', async () => {
+    const { stub, chat, players } = await leaderboardRoom('end-last-answer');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await flushNow(stub);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+      await chat('m4', '成大', u1, 'alice');
+      await stub.end('command');
+      expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('a room that reaches its third player just before the end credits all three', async () => {
+    const { stub, chat, players } = await leaderboardRoom('end-third-player');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await flushNow(stub);
+      expect(await globalPoints(players)).toEqual({});
+      await chat('m3', '師大', u3, 'carol');
+      await stub.end('command');
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('forgetting a player while the room is ending leaves them off the leaderboard', async () => {
+    const { stub, chat, players } = await leaderboardRoom('end-forget', { count: 4 });
+    const [u1, u2, u3, u4] = players;
+    try {
+      for (const [i, answer] of ['臺大', '清大', '師大', '成大'].entries()) await chat(`m${i}`, answer, players[i], `player ${i}`);
+      // The end stops before its last write, which waits for the retry.
+      await failSettingsReads(stub);
+      const failure = await stub.end('command').then(() => null, (err) => err);
+      expect(failure?.message).toMatch(/D1 read is down/);
+      await stub.forgetUser(u2);
+      const stored = await runInDurableObject(stub, (instance, state) => state.storage.kv.get('global'));
+      expect(stored.players).toEqual([u1, u3, u4]);
+      expect(Object.keys(stored.endTally.universities)).toEqual([u1, u3, u4]);
+
+      await evictDurableObject(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await stub.info()).toMatchObject({ open: false, ending: false });
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u3]: 1, [u4]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('a failed read during the end keeps the room ending and a later try credits the points once', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('end-read-fails');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await failSettingsReads(stub);
+      const failure = await stub.end('command').then(() => null, (err) => err);
+      expect(failure?.message).toMatch(/D1 read is down/);
+      expect((await stub.info()).ending).toBe(true);
+      expect(await universityTop(guildId)).toEqual([]);
+      expect(await globalPoints(players)).toEqual({});
+
+      // The copy of the points is stored, so a restarted room still has it.
+      await evictDurableObject(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await stub.info()).toMatchObject({ open: false, ending: false });
+      expect(await universityTop(guildId)).toHaveLength(3);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endForGood(stub);
     }
   });
 });
