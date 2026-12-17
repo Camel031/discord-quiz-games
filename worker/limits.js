@@ -38,7 +38,10 @@ export const IDENTIFY_BACKOFF_MS = [0, 15_000, 60_000, 300_000, 900_000];
 // their batch. Ended rooms are kept for good (owner decision Q5).
 export const SCORE_FLUSH_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // Ended rooms erased per server removal run; the rest wait for a later READY cleanup.
-export const ROOM_ERASE_BATCH = 100;
+export const ROOM_ERASE_BATCH = 40;
+// Servers one READY cleanup removes; the rest wait for the next READY. Each takes about six D1
+// queries, and the cleanup runs inside the Gateway's invocation.
+export const CLEANUP_GUILDS_PER_RUN = 5;
 // Open WebSockets of the whole site, and of one network (an IPv4 address or an IPv6 /64) over
 // every room (owner decision Q7).
 export const MAX_CONNECTIONS_TOTAL = 3000;
@@ -50,8 +53,14 @@ export const HELLO_TIMEOUT_MS = 10_000;
 // runtime answers them without waking the room.
 export const CLIENT_MESSAGE_LIMIT = 20;
 export const CLIENT_MESSAGE_WINDOW_MS = 10_000;
+// A host page that proved its secret may send more in the same window (design section 11: hosts
+// get an error reply above HOST_COMMANDS_PER_SECOND, not a disconnect).
+export const HOST_MESSAGE_LIMIT = 100;
 // How often the connection counter asks the rooms for their real numbers.
 export const CONNECTION_SYNC_MS = 5 * 60 * 1000;
+// A refusal on the open count brings the next sync forward, at most this often: the count may be
+// one a restarted room left behind.
+export const CONNECTION_EARLY_SYNC_MS = 30_000;
 // The owner's admin page checks Cloudflare Access tokens with the team's public keys, kept this
 // long; a token whose key ID is not among them fetches the keys again at most once a minute
 // (Access rotates its signing key every 6 weeks).

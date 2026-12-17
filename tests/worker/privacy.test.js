@@ -6,15 +6,15 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRecorder, devRecorder } from '../../worker/discord.js';
 import { shardOf } from '../../worker/gatewaycore.js';
 import { profileCommand } from '../../worker/guildcommands.js';
 import { setHostRole } from '../../worker/guilds.js';
 import worker from '../../worker/index.js';
-import { ROOM_ERASE_BATCH } from '../../worker/limits.js';
+import { CLEANUP_GUILDS_PER_RUN } from '../../worker/limits.js';
 import { cleanupGuilds, forgetUserEverywhere, removeGuild } from '../../worker/privacy.js';
-import { openRoom, roomName } from '../../worker/registry.js';
+import { CODES_PER_DELETE, openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { applyScoreBatch } from '../../worker/scores.js';
 import { applySchema } from './helpers.js';
@@ -334,7 +334,15 @@ describe('server removal', () => {
     await endedRoom(guildId, shared);
     await endedRoom(guildId, shared);
     const left = await endedRoom(guildId, unreachable);
-    expect(await removeGuild(withFailingRoom(guildId, unreachable, 'erase'), guildId)).toEqual({ erased: 2, remaining: 1 });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await removeGuild(withFailingRoom(guildId, unreachable, 'erase'), guildId)).toEqual({ erased: 2, remaining: 1 });
+      expect(errors.mock.calls.map((args) => args.join(' '))).toEqual([
+        `[privacy] a room of removed server ${guildId} could not be erased: room is unreachable`,
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
     expect((await left.stub.info()).code).toBe(left.code);
     expect(await removeGuild(env, guildId)).toEqual({ erased: 1, remaining: 0 });
     expect((await left.stub.info()).code).toBeNull();
@@ -343,9 +351,9 @@ describe('server removal', () => {
   it('more rooms than one delete statement takes are removed in one run', async () => {
     const [guildId, channelId] = [newId(), newId()];
     const insert = env.DB.prepare('INSERT INTO rooms (code, guild_id, channel_id, host_user_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)');
-    const count = ROOM_ERASE_BATCH - 1; // still one batch, but more than one DELETE
+    const count = CODES_PER_DELETE + 1; // one batch, but more than one DELETE
     await env.DB.batch(Array.from({ length: count }, (_, i) => insert.bind(`many-${guildId}-${i}`, guildId, channelId, 'host-1', i, i + 1)));
-    expect(await removeGuild(env, guildId)).toEqual({ erased: count, remaining: 0 });
+    expect(await removeGuild(env, guildId, { batch: count })).toEqual({ erased: count, remaining: 0 });
   });
 
   it('an open row with no room behind it is closed and removed', async () => {
@@ -389,6 +397,9 @@ describe('daily purge', () => {
 });
 
 describe('READY cleanup', () => {
+  // Earlier tests leave many servers in this D1; a test that needs all of them handled lifts the limit.
+  const ALL = { limit: Infinity };
+
   it('cleanup removes guilds missing from READY', async () => {
     const [guildA, guildB, settingsOnly, roomsOnly] = [newId(), newId(), newId(), newId()];
     const notSnowflake = `guild-${newId()}`;
@@ -398,8 +409,9 @@ describe('READY cleanup', () => {
     await setHostRole(env.DB, settingsOnly, newId(), Date.now());
     await endedRoom(roomsOnly, newId());
 
-    const result = await cleanupGuilds(env, { shard: 0, shardCount: 1, presentIds: [guildB], registeredGuildIds: [guildB] });
+    const result = await cleanupGuilds(env, { shard: 0, shardCount: 1, presentIds: [guildB], registeredGuildIds: [guildB], ...ALL });
     expect(result.skipped).toBeNull();
+    expect(result.remaining).toBe(0);
     expect(result.removed).toEqual(expect.arrayContaining([guildA, settingsOnly, roomsOnly]));
     expect(result.removed).not.toContain(guildB);
     expect(result.removed).not.toContain(notSnowflake);
@@ -427,11 +439,27 @@ describe('READY cleanup', () => {
     const [mine, theirs, present] = [idInShard(0, 2), idInShard(1, 2), idInShard(0, 2)];
     await seedScores(mine, { [newId()]: stat('alice', 1) });
     await seedScores(theirs, { [newId()]: stat('bob', 1) });
-    const { removed, skipped } = await cleanupGuilds(env, { shard: 0, shardCount: 2, presentIds: [present], registeredGuildIds: [] });
+    const { removed, skipped } = await cleanupGuilds(env, { shard: 0, shardCount: 2, presentIds: [present], registeredGuildIds: [], ...ALL });
     expect(skipped).toBeNull();
     expect(removed).toContain(mine);
     expect(removed).not.toContain(theirs);
     expect(await countIn('scores', mine)).toBe(0);
     expect(await countIn('scores', theirs)).toBe(1);
+  });
+
+  it('a cleanup removes a few servers per run and counts the rest', async () => {
+    const present = newId();
+    // Start from a D1 where every other server of shard 0 is gone.
+    await cleanupGuilds(env, { shard: 0, shardCount: 1, presentIds: [present], registeredGuildIds: [], ...ALL });
+    const gone = Array.from({ length: CLEANUP_GUILDS_PER_RUN + 2 }, () => newId());
+    for (const guildId of gone) await seedScores(guildId, { [newId()]: stat('alice', 1) });
+    const run = () => cleanupGuilds(env, { shard: 0, shardCount: 1, presentIds: [present], registeredGuildIds: [] });
+    const first = await run();
+    expect(first).toMatchObject({ remaining: 2, skipped: null });
+    expect(first.removed).toHaveLength(CLEANUP_GUILDS_PER_RUN);
+    const second = await run();
+    expect(second).toMatchObject({ remaining: 0, skipped: null });
+    expect([...first.removed, ...second.removed].sort()).toEqual([...gone].sort());
+    for (const guildId of gone) expect(await countIn('scores', guildId)).toBe(0);
   });
 });

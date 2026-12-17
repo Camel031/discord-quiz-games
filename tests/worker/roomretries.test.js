@@ -7,7 +7,7 @@ import { openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { takeBatch } from '../../worker/scorebuffer.js';
 import { topScores } from '../../worker/scores.js';
-import { applySchema } from './helpers.js';
+import { applySchema, waitFor } from './helpers.js';
 
 // Retries of a room's end, its check and its score writes. A file of its own: room.test.js has
 // nearly MAX_ROOMS_TOTAL rooms open in its D1.
@@ -231,10 +231,7 @@ describe('a room check', () => {
     // Summary posts would need the token; the room has it now, so they go through fetch (mocked).
     fetchSpy.mockImplementation(async () => new Response('{}', { status: 200 }));
     const checking = runDurableObjectAlarm(stub);
-    for (let waited = 0; !atGate; waited += 20) {
-      if (waited > 3000) throw new Error('the check never reached D1');
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    }
+    await waitFor(() => atGate);
     await stub.end('host');
     await runInDurableObject(stub, () => openGate());
     expect(await checking).toBe(true);

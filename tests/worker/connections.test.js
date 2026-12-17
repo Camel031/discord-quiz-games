@@ -2,20 +2,24 @@ import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it } from 'vitest';
 import {
-  CONNECTION_SYNC_MS, CONNECTS_PER_IP_PER_MINUTE, MAX_CONNECTIONS_PER_IP, MAX_CONNECTIONS_TOTAL,
+  CONNECTION_EARLY_SYNC_MS, CONNECTION_SYNC_MS, CONNECTS_PER_IP_PER_MINUTE, MAX_CONNECTIONS_PER_IP, MAX_CONNECTIONS_TOTAL,
 } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
-import { applySchema } from './helpers.js';
+import { applySchema, waitFor } from './helpers.js';
 
 const WAIT_MS = 10_000;
 
 beforeAll(() => applySchema(env.DB));
 
-/** A counter of its own for one test, with the limits that test needs. */
+/**
+ * A counter of its own for one test, with the limits that test needs. A refusal does not bring the
+ * sync forward unless the test asks for it: most rooms here are names only, so a sync would empty
+ * the counts under test whenever the runtime gets to the alarm.
+ */
 async function counterWith(name, limits = {}) {
   const counter = env.CONNECTIONS.getByName(`test-${name}`);
   await runInDurableObject(counter, (instance) => {
-    instance.limits = { ...instance.limits, ...limits };
+    instance.limits = { ...instance.limits, earlySyncMs: Infinity, ...limits };
   });
   return counter;
 }
@@ -37,21 +41,14 @@ async function roomWithViewer(name, key) {
   return { stub, ws, name: roomName(guildId, channelId) };
 }
 
-async function waitFor(check) {
-  const deadline = Date.now() + WAIT_MS;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error('timed out waiting for a condition');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
-
 describe('connection counter', () => {
   it('starts with the limits of limits.js', async () => {
-    const counter = await counterWith('defaults');
+    const counter = env.CONNECTIONS.getByName('test-defaults');
     expect(await runInDurableObject(counter, (instance) => instance.limits)).toEqual({
-      total: MAX_CONNECTIONS_TOTAL, perIp: MAX_CONNECTIONS_PER_IP, perMinute: CONNECTS_PER_IP_PER_MINUTE,
+      total: MAX_CONNECTIONS_TOTAL,
+      perIp: MAX_CONNECTIONS_PER_IP,
+      perMinute: CONNECTS_PER_IP_PER_MINUTE,
+      earlySyncMs: CONNECTION_EARLY_SYNC_MS,
     });
     expect(await counter.status()).toEqual({ total: 0, rooms: 0 });
     expect(await alarmOf(counter)).toBeNull();
@@ -167,7 +164,7 @@ describe('connection counter', () => {
     expect(await counter.status()).toEqual({ total: 1, rooms: 1 });
     await evictDurableObject(counter);
     // The first call starts the counter again, and its alarm is due at once: no need to run it here.
-    await waitFor(async () => (await counter.status()).total === 1);
+    await waitFor(async () => (await counter.status()).total === 1, WAIT_MS);
     expect(await runInDurableObject(counter, (instance) => [...instance.counts.get(name)])).toEqual([['a', 1]]);
     expect(await alarmOf(counter)).toBeGreaterThan(Date.now());
     await stub.end('host');
@@ -193,6 +190,81 @@ describe('connection counter', () => {
       expect(await runDurableObjectAlarm(counter)).toBe(true);
       expect(await counter.status()).toEqual({ total: 4, rooms: 2 });
       expect(await storedRooms(counter)).toEqual(['down', 'up']);
+    }
+  });
+
+  it('a refusal on the open count brings the sync forward, at most once in a while', async () => {
+    const counter = await counterWith('early-sync', { total: 3, perIp: 2, earlySyncMs: CONNECTION_EARLY_SYNC_MS });
+    // A room that restarted: it has no sockets, but its old counts are still here.
+    const name = roomName('guild-early-sync', 'channel-early-sync');
+    expect(await counter.admit(name, 'a')).toBe('ok');
+    expect(await counter.admit(name, 'a')).toBe('ok');
+    expect(await counter.admit(name, 'a')).toBe('ip');
+    // The runtime runs the alarm by itself once it is due, here at once, and the room has nobody.
+    await waitFor(async () => (await counter.status()).total === 0);
+    expect(await counter.admit(name, 'a')).toBe('ok');
+
+    // Refused again within CONNECTION_EARLY_SYNC_MS, on the network or the site count: no sync now.
+    expect(await counter.admit(name, 'a')).toBe('ok');
+    expect(await counter.admit(name, 'a')).toBe('ip');
+    expect(await counter.admit(name, 'b')).toBe('ok');
+    expect(await counter.admit(name, 'c')).toBe('site');
+    expect(await alarmOf(counter)).toBeGreaterThan(Date.now() + CONNECTION_SYNC_MS - CONNECTION_EARLY_SYNC_MS);
+    expect(await counter.status()).toEqual({ total: 3, rooms: 1 });
+  });
+
+  it('a refusal for connecting too often does not sync early', async () => {
+    const counter = await counterWith('no-early-sync', { perMinute: 1, earlySyncMs: CONNECTION_EARLY_SYNC_MS });
+    expect(await counter.admit('r1', 'a')).toBe('ok');
+    const scheduled = await alarmOf(counter);
+    await counter.release('r1', 'a');
+    expect(await counter.admit('r1', 'a')).toBe('ip');
+    expect(await alarmOf(counter)).toBe(scheduled);
+  });
+
+  it('a sync does not start the per-minute windows over', async () => {
+    const counter = await counterWith('minute-kept', { perMinute: 2 });
+    for (let i = 0; i < 2; i += 1) {
+      expect(await counter.admit('r1', 'a')).toBe('ok');
+      await counter.release('r1', 'a');
+    }
+    expect(await counter.admit('r1', 'a')).toBe('ip');
+    expect(await runDurableObjectAlarm(counter)).toBe(true);
+    expect(await counter.admit('r1', 'a')).toBe('ip');
+    expect(await counter.admit('r1', 'b')).toBe('ok');
+  });
+
+  it('a counter woken by its alarm after an eviction syncs once and waits a full period', async () => {
+    const counter = await counterWith('evicted-alarm');
+    // A room with a viewer, so the sync keeps it listed and sets the next alarm.
+    const { stub: room, ws, name } = await roomWithViewer('evicted-alarm', 'a');
+    expect(await counter.admit(name, 'a')).toBe('ok');
+    // Count the rooms' answers: RPC finds the method on the class, which every Room DO shares.
+    let asked = 0;
+    const original = await runInDurableObject(room, (instance) => {
+      const proto = Object.getPrototypeOf(instance);
+      const real = proto.connectionCounts;
+      proto.connectionCounts = function connectionCounts() {
+        asked += 1;
+        return real.call(this);
+      };
+      return real;
+    });
+    try {
+      await evictDurableObject(counter);
+      const before = Date.now();
+      expect(await runDurableObjectAlarm(counter)).toBe(true);
+      expect(asked).toBe(1);
+      const next = await alarmOf(counter);
+      expect(next).toBeGreaterThanOrEqual(before + CONNECTION_SYNC_MS);
+      expect(next).toBeLessThanOrEqual(Date.now() + CONNECTION_SYNC_MS);
+      expect(asked).toBe(1);
+    } finally {
+      await runInDurableObject(room, (instance) => {
+        Object.getPrototypeOf(instance).connectionCounts = original;
+      });
+      ws.close(1000, 'bye');
+      await room.end('host');
     }
   });
 });

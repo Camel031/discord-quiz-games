@@ -91,7 +91,7 @@ export class GatewayDO extends DurableObject {
       const now = Date.now();
       // A delayed connect (a reconnect backoff or the identify cap) keeps its time; its alarm connects.
       if ((this.ctx.storage.kv.get('reconnectAt') ?? 0) > now) return;
-      if (this.session.sessionId === null) {
+      if (!this.session.sessionId) {
         // Checked without counting: the Identify itself is counted at Hello.
         const stored = this.ctx.storage.kv.get('identify') ?? null;
         if (!countIdentify(stored, now, this.#identifyCap()).allowed) {
@@ -100,9 +100,10 @@ export class GatewayDO extends DurableObject {
         }
       }
       this.#connect();
+      // The new socket's Hello timeout. A socket that failed to open left a reconnect alarm, which
+      // must stay; a socket that was already there keeps the alarm it has.
+      if (this.ws !== null) await this.#scheduleCheck(Date.now());
     }
-    // A socket that failed to open left a reconnect alarm, which must stay.
-    if (this.ws !== null) await this.#scheduleCheck(Date.now());
   }
 
   async unregister(guildId, channelId) {
@@ -197,11 +198,14 @@ export class GatewayDO extends DurableObject {
       if (typeof data !== 'string') throw new Error('not a text frame');
       payload = JSON.parse(data);
     } catch (err) {
-      console.error('[gateway] ignoring a bad frame', err);
+      // Only the error's name and the frame's size: a JSON error message quotes its input, which
+      // can be a chat message and its author's ID.
+      const size = typeof data === 'string' ? `${data.length} characters` : `${data?.byteLength ?? 0} bytes`;
+      console.error(`[gateway] ignoring a bad frame (${err.name}, ${size})`);
       return;
     }
     // A Hello without a session means an Identify, which has to fit in the daily cap first.
-    if (payload?.op === 10 && this.session.sessionId === null && !this.#countIdentify(Date.now())) return;
+    if (payload?.op === 10 && !this.session.sessionId && !this.#countIdentify(Date.now())) return;
     let result;
     try {
       result = handlePayload(this.session, payload, {
@@ -310,20 +314,23 @@ export class GatewayDO extends DurableObject {
    */
   async #cleanup(presentIds) {
     const registeredGuildIds = [...new Set([...this.channels].map((name) => name.split(':')[0]))];
-    const { removed, skipped } = await cleanupGuilds(this.env, {
+    const { removed, remaining, skipped } = await cleanupGuilds(this.env, {
       shard: this.shard ?? 0,
       shardCount: Number(this.env.GATEWAY_SHARDS),
       presentIds,
       registeredGuildIds,
     });
-    this.#log('cleanup', { removed: removed.length, skipped });
+    // remaining: servers left for the next READY (more than one run takes, or failed).
+    this.#log('cleanup', { removed: removed.length, remaining, skipped });
   }
 
   // The bot left a server, or the server is only unavailable for a while (an outage): only the
   // first deletes its data. Not a chat message, so the message counts leave it out.
   #guildDeleted(d) {
     if (d?.unavailable === true || typeof d?.id !== 'string') return;
-    this.#background(removeGuild(this.env, d.id));
+    this.#background(
+      removeGuild(this.env, d.id).then(({ erased, remaining }) => this.#log('guild-delete', { guild: d.id, erased, remaining })),
+    );
   }
 
   // The next alarm is the earlier of the next heartbeat and the next periodic check.
@@ -362,18 +369,22 @@ export class GatewayDO extends DurableObject {
       this.#closeCurrent(NORMAL_CLOSE, 'no rooms');
       return;
     }
+    const reconnectAt = this.ctx.storage.kv.get('reconnectAt') ?? null;
     // Before the stopped check, so a stopped shard still lets go of channels whose rooms are gone.
     if (Date.now() >= this.reconciledAt + RECONCILE_MS) {
       await this.#reconcile(Date.now());
       if (this.channels.size === 0) return;
     }
+    // A close, an invalid session or the identify cap while the check waited set a later connect
+    // with an alarm of its own; this alarm neither connects before it nor ends the cap.
+    const delayed = (this.ctx.storage.kv.get('reconnectAt') ?? null) !== reconnectAt;
     // The identify cap's alarm comes at the next UTC day. Connecting checks the cap again, so an
     // earlier alarm that clears this costs a socket, never an Identify.
-    if (this.stopped === IDENTIFY_CAP) this.stopped = null;
+    if (this.stopped === IDENTIFY_CAP && !delayed) this.stopped = null;
     if (!this.#hasToken() || this.stopped !== null) return;
     const now = Date.now();
     if (this.ws === null) {
-      this.#connect();
+      if (!delayed) this.#connect();
     } else if (this.session.heartbeatMs === null && now - this.openedAt > 2 * GATEWAY_CHECK_MS) {
       // No Hello arrived: the socket is stuck, so replace it (resume when a session exists).
       this.#reconnect('hello-timeout', this.session.sessionId !== null);

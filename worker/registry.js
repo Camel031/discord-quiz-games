@@ -5,7 +5,7 @@ const ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const BYTE_LIMIT = 252;
 const INSERT_ATTEMPTS = 5;
 // D1 takes at most 100 bound parameters per statement, so room codes are deleted this many at a time.
-const CODES_PER_DELETE = 90;
+export const CODES_PER_DELETE = 90;
 
 /** Name of the Room DO for one channel. */
 export function roomName(guildId, channelId) {

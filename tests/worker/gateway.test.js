@@ -5,9 +5,7 @@ import { GATEWAY_URL, INTENTS, nextUtcDayAt, utcDay } from '../../worker/gateway
 import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { applyScoreBatch } from '../../worker/scores.js';
-import { applySchema } from './helpers.js';
-
-const WAIT_MS = 3000;
+import { applySchema, waitFor } from './helpers.js';
 
 beforeAll(() => applySchema(env.DB));
 
@@ -66,16 +64,6 @@ const beatIsDue = (stub) =>
   runInDurableObject(stub, (instance) => {
     instance.session = { ...instance.session, nextBeatAt: 0 };
   });
-
-async function waitFor(check, waitMs = WAIT_MS) {
-  const deadline = Date.now() + waitMs;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error('timed out waiting for a condition');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
-}
 
 describe('gateway durable object', () => {
   it('register connects and identifies', async () => {
@@ -224,6 +212,27 @@ describe('gateway durable object', () => {
     await runDurableObjectAlarm(stub);
     expect(sockets).toHaveLength(2);
     expect(sockets[1].url).toBe(GATEWAY_URL);
+  });
+
+  it('a bad frame is logged by its error name and size, never by its content', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-bad-frame');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000061', '2000000000000000061');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    // A JSON error message quotes the start of its input.
+    const frame = 'secret-1000000000000000099 wrote {"op":0';
+    try {
+      await runInDurableObject(stub, () => {
+        sockets[0].emit('message', { data: frame });
+        sockets[0].emit('message', { data: new Uint8Array(8).buffer });
+      });
+      expect(errors.mock.calls.map((args) => args.map(String).join(' '))).toEqual([
+        `[gateway] ignoring a bad frame (SyntaxError, ${frame.length} characters)`,
+        '[gateway] ignoring a bad frame (Error, 8 bytes)',
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 
   it('repeated invalid sessions wait longer each time', async () => {
@@ -414,6 +423,79 @@ describe('gateway checks and limits', () => {
     }
   });
 
+  it('a register on a connected shard leaves its alarm alone', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-register-alarm');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000062', '2000000000000000062');
+    const first = await alarmOf(stub);
+    expect(first).toBeTypeOf('number');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await stub.register('1000000000000000062', '2000000000000000063');
+    expect(await alarmOf(stub)).toBe(first);
+    expect(sockets).toHaveLength(1);
+  });
+
+  /** Make the periodic check due, with a room check that first runs during(state). */
+  const checkWith = (stub, during) =>
+    runInDurableObject(stub, (instance, state) => {
+      const ROOM = {
+        getByName: () => ({
+          info: async () => {
+            during(state);
+            return { open: true, ending: false };
+          },
+        }),
+      };
+      instance.env = Object.create(instance.env, { ROOM: { value: ROOM } });
+      instance.reconciledAt = 0;
+    });
+
+  it('an invalid session during the periodic check keeps its wait', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-check-op9');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.random = () => 0.5;
+    });
+    await stub.register('1000000000000000063', '2000000000000000064');
+    await hello(stub, sockets[0]);
+    await ready(stub, sockets[0]);
+    await checkWith(stub, () => sockets[0].receive({ op: 9, d: false }));
+    const before = Date.now();
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(1);
+    expect((await alarmOf(stub)) - before).toBeGreaterThan(2000);
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(2);
+  });
+
+  it('the identify cap reached during the periodic check holds until the next UTC day', async () => {
+    const cap = Math.floor(IDENTIFY_DAILY_BUDGET / Number(env.GATEWAY_SHARDS));
+    const stub = env.GATEWAY.getByName('gateway:test-check-cap');
+    const sockets = await useFakeSockets(stub);
+    await stub.register('1000000000000000064', '2000000000000000065');
+    // The socket's Hello arrives while the check waits, and the day's share is used up by then.
+    await checkWith(stub, (state) => {
+      state.storage.kv.put('identify', { day: utcDay(Date.now()), count: cap });
+      sockets[0].receive({ op: 10, d: { heartbeat_interval: 60_000 } });
+    });
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(1);
+    expect(await stub.status()).toMatchObject({ connected: false, stopped: 'identify-cap' });
+    expect(await alarmOf(stub)).toBe(nextUtcDayAt(Date.now()));
+  });
+
+  it('a session with an empty ID identifies and is counted', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-empty-session');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.session = { ...instance.session, sessionId: '' };
+    });
+    await stub.register('1000000000000000065', '2000000000000000066');
+    await hello(stub, sockets[0]);
+    expect(sockets[0].sent[0].op).toBe(2);
+    expect((await stub.status()).identifiesToday).toBe(1);
+  });
+
   it('a resume is not counted against the identify cap', async () => {
     const stub = env.GATEWAY.getByName('gateway:test-identify-count');
     const sockets = await useFakeSockets(stub);
@@ -498,10 +580,18 @@ describe('guild removal', () => {
     await seedScore(outage);
     const { stub, socket } = await connectedGateway('gateway:test-guild-delete', '1000000000000000042', '2000000000000000040');
     await ready(stub, socket);
-    // The outage goes first: a removal it started would be over by the time the second one is.
-    await receive(stub, socket, { op: 0, t: 'GUILD_DELETE', s: 2, d: { id: outage, unavailable: true } });
-    await receive(stub, socket, { op: 0, t: 'GUILD_DELETE', s: 3, d: { id: removed } });
-    await waitFor(async () => (await scoreCount(removed)) === 0);
+    const logs = vi.spyOn(console, 'log');
+    try {
+      // The outage goes first: a removal it started would be over by the time the second one is.
+      await receive(stub, socket, { op: 0, t: 'GUILD_DELETE', s: 2, d: { id: outage, unavailable: true } });
+      await receive(stub, socket, { op: 0, t: 'GUILD_DELETE', s: 3, d: { id: removed } });
+      const line = await waitFor(() => logs.mock.calls.map(([text]) => String(text)).find((text) => text.includes('"event":"guild-delete"')));
+      expect(JSON.parse(line)).toEqual({ gateway: 0, event: 'guild-delete', guild: removed, erased: 0, remaining: 0 });
+      expect(logs.mock.calls.filter(([text]) => String(text).includes('"event":"guild-delete"'))).toHaveLength(1);
+    } finally {
+      logs.mockRestore();
+    }
+    expect(await scoreCount(removed)).toBe(0);
     expect(await scoreCount(outage)).toBe(1);
     // Guild events are not chat messages, so the message counts leave them out.
     expect(await stub.status()).toMatchObject({ received: 0, forwarded: 0, dropped: 0 });
@@ -526,7 +616,7 @@ describe('guild removal', () => {
         10_000,
       );
       const logged = JSON.parse(line);
-      expect(logged).toMatchObject({ gateway: 0, event: 'cleanup', skipped: null });
+      expect(logged).toMatchObject({ gateway: 0, event: 'cleanup', remaining: 0, skipped: null });
       expect(logged.removed).toBeGreaterThanOrEqual(1);
     } finally {
       logs.mockRestore();

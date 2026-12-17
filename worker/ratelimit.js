@@ -17,5 +17,13 @@ export function createWindowLimiter({ limit, windowMs }) {
       windows.set(key, times);
       return true;
     },
+
+    /** Forget the keys whose window has passed; they would be allowed anew. Returns how many are kept. */
+    prune(now) {
+      for (const [key, times] of windows) {
+        if (times.length === 0 || times[times.length - 1] <= now - windowMs) windows.delete(key);
+      }
+      return windows.size;
+    },
   };
 }

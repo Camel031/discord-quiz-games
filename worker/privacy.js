@@ -1,6 +1,6 @@
 import { shardOf } from './gatewaycore.js';
 import { deleteGuildSettings, listSettingsGuildIds } from './guilds.js';
-import { ROOM_ERASE_BATCH, SCORE_FLUSH_KEEP_MS } from './limits.js';
+import { CLEANUP_GUILDS_PER_RUN, ROOM_ERASE_BATCH, SCORE_FLUSH_KEEP_MS } from './limits.js';
 import {
   clearHostUser,
   closeRoom,
@@ -75,7 +75,7 @@ export async function removeGuild(env, guildId, { batch = ROOM_ERASE_BATCH } = {
     try {
       await endRemovedRoom(env, room);
     } catch (err) {
-      console.error(`[privacy] a room of a removed server could not end: ${errorText(err)}`);
+      console.error(`[privacy] a room of removed server ${guildId} could not end: ${errorText(err)}`);
     }
   }
   await deleteGuildScores(db, guildId);
@@ -92,7 +92,7 @@ export async function removeGuild(env, guildId, { batch = ROOM_ERASE_BATCH } = {
       // false: the channel has a room again or one still ending; its rows wait for the next run.
       if (await roomStub(env, guildId, channelId).erase()) erased.push(...codes);
     } catch (err) {
-      console.error(`[privacy] a room of a removed server could not be erased: ${errorText(err)}`);
+      console.error(`[privacy] a room of removed server ${guildId} could not be erased: ${errorText(err)}`);
     }
   }
   await deleteRooms(db, erased);
@@ -100,12 +100,14 @@ export async function removeGuild(env, guildId, { batch = ROOM_ERASE_BATCH } = {
 }
 
 /**
- * The cleanup after a READY (Review Focus 3): remove every server of this shard that has data but
- * is not in the READY list. A list that is empty, or that misses every server with a registered
- * channel, looks like a fault on Discord's side, so nothing is deleted then.
- * Returns { removed: guild IDs, skipped: the reason nothing was looked at, or null }.
+ * The cleanup after a READY (Review Focus 3): remove the servers of this shard that have data but
+ * are not in the READY list, at most limit of them; the rest wait for the next READY. A list that
+ * is empty, or that misses every server with a registered channel, looks like a fault on
+ * Discord's side, so nothing is deleted then.
+ * Returns { removed: guild IDs, remaining: servers still to remove, skipped: null }, or
+ * { removed: [], skipped: the reason nothing was looked at }.
  */
-export async function cleanupGuilds(env, { shard, shardCount, presentIds, registeredGuildIds }) {
+export async function cleanupGuilds(env, { shard, shardCount, presentIds, registeredGuildIds, limit = CLEANUP_GUILDS_PER_RUN }) {
   if (presentIds.length === 0) return { removed: [], skipped: 'empty list' };
   const present = new Set(presentIds);
   if (registeredGuildIds.length > 0 && !registeredGuildIds.some((id) => present.has(id))) {
@@ -116,17 +118,17 @@ export async function cleanupGuilds(env, { shard, shardCount, presentIds, regist
   const unplaced = stored.filter((id) => !SNOWFLAKE.test(id));
   if (unplaced.length > 0) console.log(`[privacy] cleanup skips guild IDs that are not snowflakes: ${unplaced.join(', ')}`);
 
+  const mine = stored.filter((guildId) => SNOWFLAKE.test(guildId) && shardOf(guildId, shardCount) === shard);
   const removed = [];
-  for (const guildId of stored) {
-    if (!SNOWFLAKE.test(guildId) || shardOf(guildId, shardCount) !== shard) continue;
+  for (const guildId of mine.slice(0, limit)) {
     try {
       await removeGuild(env, guildId);
       removed.push(guildId);
     } catch (err) {
-      console.error(`[privacy] removing a server failed: ${errorText(err)}`);
+      console.error(`[privacy] removing server ${guildId} failed: ${errorText(err)}`);
     }
   }
-  return { removed, skipped: null };
+  return { removed, remaining: mine.length - removed.length, skipped: null };
 }
 
 /** The daily Cron Trigger: only old score flush markers go; ended rooms are kept for good. */

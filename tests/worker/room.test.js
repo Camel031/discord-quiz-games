@@ -4,15 +4,15 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
 import {
-  CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, LIFETIME_MS, MAX_VIEWERS_PER_ROOM, REACTION_BLOCK_MS,
-  REACTION_BURST, RECONCILE_MS,
+  CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, HOST_MESSAGE_LIMIT, LIFETIME_MS, MAX_VIEWERS_PER_ROOM,
+  REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
 } from '../../worker/limits.js';
 import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { takeBatch } from '../../worker/scorebuffer.js';
 import { applyScoreBatch, topScores } from '../../worker/scores.js';
 import { FINAL_STANDINGS } from '../../worker/texts.js';
-import { applySchema } from './helpers.js';
+import { applySchema, waitFor } from './helpers.js';
 
 const WAIT_MS = 3000;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -74,17 +74,6 @@ function until(client, check, label) {
     client.waiters.add(attempt);
     attempt();
   });
-}
-
-/** Poll check until it returns something truthy, for state that changes without a socket event. */
-async function waitFor(check) {
-  const deadline = Date.now() + WAIT_MS;
-  for (;;) {
-    const value = await check();
-    if (value) return value;
-    if (Date.now() > deadline) throw new Error('timed out waiting for a condition');
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  }
 }
 
 const send = (client, value) => client.ws.send(JSON.stringify(value));
@@ -1102,7 +1091,7 @@ describe('connection limits', () => {
     const viewer = await connect(stub);
     await hello(viewer, 'viewer');
     expect((await stub.info()).found.universities).toBe(0);
-    expect((await attachments(stub)).map((a) => a.role).sort()).toEqual(['pending', 'viewer']);
+    expect((await attachments(stub)).map((a) => a.role).sort()).toEqual(['closed', 'viewer']);
     await stub.end('host');
   });
 
@@ -1144,6 +1133,124 @@ describe('connection limits', () => {
     await stub.end('host');
   });
 
+  it('a host may send more messages than a viewer before it is closed', async () => {
+    const { stub, hostSecret } = await openTestRoom('host-flood');
+    try {
+      const host = await connect(stub);
+      await hello(host, 'host', hostSecret);
+      for (let i = 0; i < HOST_MESSAGE_LIMIT - 1; i += 1) send(host, { type: 'resync' });
+      // Not the exact text the runtime answers by itself, so the room counts it.
+      host.ws.send('{ "type": "ping" }');
+      await nextMessage(host, (m) => m.type === 'pong');
+      expect(host.closed).toBeNull();
+      send(host, { type: 'resync' });
+      expect(await reasonOf(host)).toEqual([1008, 'too many messages']);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a connection the room closes is released at once', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('closed-by-room');
+    try {
+      const calls = await recordingCounter(stub, { admit: 'ok' });
+      const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+      const ws = res.webSocket;
+      ws.accept({ allowHalfOpen: true }); // it answers the close frame only below
+      ws.send('not json');
+      const name = roomName(guildId, channelId);
+      await waitFor(() => calls.length === 2);
+      expect(calls).toEqual([['admit', name, KEY], ['release', name, KEY]]);
+      ws.close(1000, 'bye');
+      await waitFor(async () => (await attachments(stub)).length === 0);
+      expect(calls).toHaveLength(2);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a refused connection is logged with its close code, never its key', async () => {
+    const { stub } = await openTestRoom('refusal-log');
+    try {
+      await recordingCounter(stub, { admit: 'ip' });
+      const logs = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        expect(await reasonOf(await connect(stub, asClient(KEY)))).toEqual([4029, 'too many connections']);
+        expect(logs.mock.calls.map((args) => args.join(' '))).toEqual(['[room] refused a connection with 4029 (too many connections)']);
+      } finally {
+        logs.mockRestore();
+      }
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('the alarm forgets the connections that are gone', async () => {
+    const { stub } = await openTestRoom('forget-gone');
+    try {
+      const gone = await connect(stub, asClient(KEY));
+      await hello(gone, 'viewer');
+      send(gone, { type: 'resync' });
+      gone.ws.close(1000, 'bye');
+      await closed(gone);
+      await waitFor(async () => (await attachments(stub)).length === 0);
+      expect(await runInDurableObject(stub, (instance) => instance.released.size)).toBe(1);
+      const pruned = [];
+      await runInDurableObject(stub, (instance) => {
+        for (const name of ['messageLimiter', 'hostMessageLimiter']) {
+          const limiter = instance[name];
+          if (limiter === undefined) continue;
+          const real = limiter.prune;
+          limiter.prune = (now) => {
+            pruned.push(name);
+            return real(now);
+          };
+        }
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(pruned.sort()).toEqual(['hostMessageLimiter', 'messageLimiter']);
+      expect(await runInDurableObject(stub, (instance) => instance.released.size)).toBe(0);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a pending socket whose close fails does not bring the alarm back at once', async () => {
+    const { stub } = await openTestRoom('close-fails');
+    try {
+      await connect(stub, asClient(KEY));
+      await ageSockets(stub);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      let attempts = 0;
+      let restore = null;
+      await runInDurableObject(stub, () => {
+        const close = WebSocket.prototype.close;
+        WebSocket.prototype.close = function failingClose() {
+          attempts += 1;
+          throw new Error('close failed');
+        };
+        restore = () => {
+          WebSocket.prototype.close = close;
+        };
+      });
+      try {
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        // An alarm set to the passed deadline would run again at once and try again.
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(attempts).toBe(1);
+        expect(await readyStates(stub)).toEqual([WebSocket.OPEN]);
+        expect(await alarmOf(stub)).toBeGreaterThan(Date.now() + HELLO_TIMEOUT_MS);
+        // Released when the room closed it, so the next sync does not count it either.
+        expect(await stub.connectionCounts()).toEqual({});
+      } finally {
+        await runInDurableObject(stub, () => restore());
+        errors.mockRestore();
+      }
+    } finally {
+      await stub.end('host');
+    }
+  });
+
   it("the counter's verdict closes the socket", async () => {
     const { stub, guildId, channelId } = await openTestRoom('verdict');
     const counter = env.CONNECTIONS.getByName('connections');
@@ -1155,7 +1262,8 @@ describe('connection limits', () => {
       });
     const counted = () =>
       runInDurableObject(counter, (instance) => Object.fromEntries(instance.counts.get(roomName(guildId, channelId)) ?? []));
-    const limits = await setLimits({ perIp: 0 });
+    // No early sync: one in the middle could miss the viewer below, admitted but not accepted yet.
+    const limits = await setLimits({ perIp: 0, earlySyncMs: Infinity });
     try {
       expect(await reasonOf(await connect(stub, asClient(KEY)))).toEqual([4029, 'too many connections']);
       await setLimits({ ...limits, total: 0 });

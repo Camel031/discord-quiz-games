@@ -12,6 +12,7 @@ import {
   CLIENT_MESSAGE_WINDOW_MS,
   HELLO_TIMEOUT_MS,
   HOST_COMMANDS_PER_SECOND,
+  HOST_MESSAGE_LIMIT,
   IDLE_MS,
   LIFETIME_MS,
   MAX_VIEWERS_PER_ROOM,
@@ -99,6 +100,8 @@ export class RoomDO extends DurableObject {
     this.chatLimiter = createWindowLimiter({ limit: PLAYER_MESSAGE_LIMIT, windowMs: PLAYER_MESSAGE_WINDOW_MS });
     this.hostLimiter = createWindowLimiter({ limit: HOST_COMMANDS_PER_SECOND, windowMs: 1000 });
     this.messageLimiter = createWindowLimiter({ limit: CLIENT_MESSAGE_LIMIT, windowMs: CLIENT_MESSAGE_WINDOW_MS });
+    // A host page that proved its secret (Ruling T9-2).
+    this.hostMessageLimiter = createWindowLimiter({ limit: HOST_MESSAGE_LIMIT, windowMs: CLIENT_MESSAGE_WINDOW_MS });
     this.released = new Set(); // ids of the connections the counter no longer counts
     this.ending = null; // the end() in progress, if any
     this.scoreWrite = null; // the score write in progress, if any; it resolves to its error or null
@@ -366,6 +369,23 @@ export class RoomDO extends DurableObject {
     await this.#counterCall('release', key);
   }
 
+  // Close a connection the room accepted and give its count back now: the browser may answer the
+  // close late or never, and once a sync of the counter no longer counts the socket, a late
+  // release would free the place of another connection with the same key.
+  async #drop(ws, code, reason) {
+    closeSocket(ws, code, reason);
+    await this.#release(ws);
+  }
+
+  // Forget the message windows and releases of connections that are gone; they live in memory
+  // only and would pile up over a long room.
+  #forgetGone(now) {
+    this.messageLimiter.prune(now);
+    this.hostMessageLimiter.prune(now);
+    const live = new Set(this.ctx.getWebSockets().map((ws) => ws.deserializeAttachment().id));
+    for (const id of this.released) if (!live.has(id)) this.released.delete(id);
+  }
+
   /**
    * The periodic check of an open room. A room whose code D1 no longer lists as open in this
    * channel ends itself; otherwise it registers its channel again, which changes nothing for a
@@ -471,7 +491,7 @@ export class RoomDO extends DurableObject {
     if (!this.#isOpen()) throw new Error('room is not open');
     this.meta.hostHash = hostHash;
     this.#save(['meta']);
-    for (const ws of this.#sockets(['host'])) closeSocket(ws, BAD_HOST, 'host token replaced');
+    for (const ws of this.#sockets(['host'])) await this.#drop(ws, BAD_HOST, 'host token replaced');
     return { hostSecret };
   }
 
@@ -622,8 +642,10 @@ export class RoomDO extends DurableObject {
   connectionCounts() {
     const counts = {};
     for (const ws of this.#openSockets()) {
-      const key = ws.deserializeAttachment().key ?? '';
-      counts[key] = (counts[key] ?? 0) + 1;
+      const { key, role } = ws.deserializeAttachment();
+      // Released when the room closed it, even though that close failed.
+      if (role === 'closed') continue;
+      counts[key ?? ''] = (counts[key ?? ''] ?? 0) + 1;
     }
     return counts;
   }
@@ -651,7 +673,14 @@ export class RoomDO extends DurableObject {
     } else if (now >= this.meta.lastActivityAt + IDLE_MS) {
       await this.#endFromAlarm('idle');
     } else {
-      for (const [ws, at] of this.#helloDeadlines()) if (now >= at) closeSocket(ws, POLICY, 'hello timeout');
+      this.#forgetGone(now);
+      for (const [ws, at] of this.#helloDeadlines()) {
+        if (now < at) continue;
+        // As 'closed' a socket whose close failed has no deadline left to bring the alarm back at
+        // once, and what it still sends is dropped.
+        ws.serializeAttachment({ ...ws.deserializeAttachment(), role: 'closed' });
+        await this.#drop(ws, POLICY, 'hello timeout');
+      }
       // Reactions first: a slow D1 write must not hold them back.
       await this.#flushReactions(now);
       if (now >= this.#checkedAt() + RECONCILE_MS) {
@@ -694,6 +723,8 @@ export class RoomDO extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = [pair[0], pair[1]];
     if (refusal !== null) {
+      // The code and reason only, never the client key; the beta checklist counts these lines.
+      console.log(`[room] refused a connection with ${refusal[0]} (${refusal[1]})`);
       server.accept();
       closeSocket(server, ...refusal);
     } else {
@@ -706,21 +737,24 @@ export class RoomDO extends DurableObject {
   }
 
   async webSocketMessage(ws, message) {
-    // A browser that does not answer its close frame can still send; those messages are dropped.
+    // A browser that does not answer its close frame can still send, and so can a socket whose
+    // close failed ('closed'); those messages are dropped.
     if (ws.readyState !== WebSocket.OPEN) return undefined;
     const attachment = ws.deserializeAttachment();
-    if (!this.messageLimiter.allow(attachment.id, Date.now())) return closeSocket(ws, POLICY, 'too many messages');
+    if (attachment.role === 'closed') return undefined;
+    const limiter = attachment.role === 'host' ? this.hostMessageLimiter : this.messageLimiter;
+    if (!limiter.allow(attachment.id, Date.now())) return this.#drop(ws, POLICY, 'too many messages');
     const msg = parseClientMessage(message);
-    if (msg === null) return closeSocket(ws, POLICY, 'bad message');
-    if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
+    if (msg === null) return this.#drop(ws, POLICY, 'bad message');
+    if (!this.#isOpen()) return this.#drop(ws, ROOM_GONE, 'room ended');
     if (attachment.role === 'pending') {
-      if (msg.type !== 'hello') return closeSocket(ws, POLICY, 'hello first');
+      if (msg.type !== 'hello') return this.#drop(ws, POLICY, 'hello first');
       return this.#hello(ws, msg);
     }
     if (msg.type === 'ping') return sendText(ws, PONG);
     if (msg.type === 'resync') return this.#resync(ws, attachment);
     if (msg.type === 'cmd') return this.#command(ws, attachment, msg);
-    return closeSocket(ws, POLICY, 'hello was already sent');
+    return this.#drop(ws, POLICY, 'hello was already sent');
   }
 
   async webSocketClose(ws) {
@@ -737,9 +771,9 @@ export class RoomDO extends DurableObject {
   async #hello(ws, msg) {
     if (msg.role === 'host' && !(await this.#isHostToken(msg.token))) {
       sendJson(ws, { type: 'error', message: 'bad host token' });
-      return closeSocket(ws, BAD_HOST, 'bad host token');
+      return this.#drop(ws, BAD_HOST, 'bad host token');
     }
-    if (!this.#isOpen()) return closeSocket(ws, ROOM_GONE, 'room ended');
+    if (!this.#isOpen()) return this.#drop(ws, ROOM_GONE, 'room ended');
     ws.serializeAttachment({ ...ws.deserializeAttachment(), role: msg.role, resyncAt: 0 });
     return sendJson(ws, snapshotMessage(this.room, this.meta, Date.now()));
   }
@@ -752,7 +786,7 @@ export class RoomDO extends DurableObject {
   }
 
   async #command(ws, attachment, msg) {
-    if (attachment.role !== 'host') return closeSocket(ws, POLICY, 'viewers cannot send commands');
+    if (attachment.role !== 'host') return this.#drop(ws, POLICY, 'viewers cannot send commands');
     if (!this.hostLimiter.allow('host', Date.now())) {
       return sendJson(ws, { type: 'error', id: msg.id, message: 'too many commands' });
     }
