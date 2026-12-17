@@ -137,6 +137,7 @@ npx wrangler secret put DISCORD_APP_ID
   ```
 
 - 觀察期間電腦不要睡眠，tail 要一直開著。tail 中斷的那段時間沒有紀錄，重新啟動後，把中斷與恢復的時間記在紀錄表，該時段不列入統計。
+- 存檔裡有伺服器、頻道與訊息的 ID，也可能有連線的 IP 位址（隱私權政策的「錯誤紀錄」一段），整理完數字就刪除，做法同第三階段封測 checklist 第 1 項。
 
 存檔格式（讀 wrangler 的 `wrangler-dist/cli.js` 確認）：`--format json` 對每個 tail 事件印一個縮排 4 格的多行 JSON 物件，不是一個事件一行；Worker 的 `console.log` 內容放在該物件的 `logs[].message`（陣列）裡，是字串，所以檔案裡看到的是跳脫過的 `\"event\":\"close\"`，直接搜尋 `"event":"close"` 找不到。Windows PowerShell 5.1 的 `Tee-Object` 會寫成 UTF-16，下面的 snippet 可以直接讀；不要用 WSL 的 grep 讀這個檔案。
 

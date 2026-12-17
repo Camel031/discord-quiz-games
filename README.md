@@ -451,7 +451,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 3. 瀏覽器分頁各開一個：觀眾網址看到的只有地圖、排行與即時作答，沒有作答欄、公布解答、交卷、再玩一次；主持人網址則都有。主持人頁一打開，網址列的 `#host=...` 就會消失（密鑰改存在這個分頁的 sessionStorage），分享畫面時看不到；重新整理仍是主持人頁，關掉分頁後要用原本的主持人網址再開。
 4. 在終端機按 Enter，答案會依序送出，兩個分頁同時解鎖並顯示作者名稱。在主持人頁自己作答，本場排行顯示「主持人」。
 5. 在主持人頁切換遊戲、交卷、公布解答、重新開始，觀眾頁都會跟著變。重新整理觀眾頁，或停掉再重新啟動 `wrangler dev`，兩個分頁會自動重連並重畫。
-6. 音樂祭的手環圖片在答對（或公布解答）之前，網址 `/festivals/img/<id>.webp?room=<房間碼>` 回 404；答對後才有圖片。`answers.json` 在任何遊戲底下都回 404。
+6. 音樂祭的手環圖片在答對（或公布解答）之前，網址 `/festivals/img/<id>.webp?room=<房間碼>&r=<Room DO 的 ID>` 回 404；答對後才有圖片。`r` 是房間的 Durable Object ID，房間送給網頁的題目網址裡已經帶著，少了它也回 404。`answers.json` 在任何遊戲底下都回 404。
 7. 結束後用 PID 停掉 `wrangler dev`（它會留下 `workerd` 子行程，可用 `taskkill /T /F /PID <PID>` 一併結束），並刪除 persist 資料夾。
 
 ### 接上測試用 Discord application
@@ -503,7 +503,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 
 ## 公開版的 Discord 指令
 
-公開版（Cloudflare Workers）用 slash command，和上面獨立 bot 的 `!` 指令是兩套。回覆都是英文，定義在 `worker/commands.js`。
+公開版（Cloudflare Workers）用 slash command，和上面獨立 bot 的 `!` 指令是兩套。指令定義在 `worker/commands.js`，回覆都是英文。
 
 | 指令 | 作用 | 誰能用 |
 |---|---|---|
@@ -528,7 +528,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 
 ## 部署測試環境
 
-測試環境的網址是 `https://game-beta.camel0311.dev`，是設定在 `wrangler.jsonc` 的 `routes` 的 Workers Custom Domain。設了 `routes` 之後，workers.dev 網址不再提供服務。第一次部署與 Gateway 觀察照 [docs/2026-12-09-public-phase2-checklist.md](docs/2026-12-09-public-phase2-checklist.md) 的第二部分，網址換成測試網域；封測的完整步驟（DNS 檢查、Access、全域指令、觀察表與通過標準）在 [docs/2026-12-10-public-phase3-beta-checklist.md](docs/2026-12-10-public-phase3-beta-checklist.md)。這裡只說明流程與要注意的地方。
+測試環境的網址是 `https://game-beta.camel0311.dev`，這是 Workers Custom Domain，設定在 `wrangler.jsonc` 的 `routes`。設了 `routes` 之後，workers.dev 網址不再提供服務。第一次部署與 Gateway 觀察照 [docs/2026-12-09-public-phase2-checklist.md](docs/2026-12-09-public-phase2-checklist.md) 的第二部分，網址換成測試網域；封測的完整步驟（DNS 檢查、Access、全域指令、觀察表與通過標準）在 [docs/2026-12-10-public-phase3-beta-checklist.md](docs/2026-12-10-public-phase3-beta-checklist.md)。這裡只說明流程與要注意的地方。
 
 - 指令都在 PowerShell，工作目錄 `W:\home\camel0311\code\Game`。部署、登入、建立 D1、設定 secret、Custom Domain 與 Access 都由擁有者執行或在場時執行。
 - 先登入並建立資料庫：`npx wrangler login`、`npx wrangler d1 create quiz-rooms`，把輸出的 `database_id` 填進 `wrangler.jsonc`，再 `npx wrangler d1 migrations apply quiz-rooms --remote`（wrangler 會先列出要套用的 migration 並詢問是否繼續）。
@@ -537,7 +537,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - 部署之後，把 `https://game-beta.camel0311.dev/interactions` 填進測試 application 的 Interactions Endpoint URL，再執行 `node tools/register_commands.mjs`（註冊在測試伺服器）。邀請朋友之前改成全域指令，見「公開版的 Discord 指令」。
 - 部署後確認 `/dev/rooms` 與 `/universities/answers.json` 都回 404，再在測試伺服器試玩一場。
 - Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log，並存成檔案（`| Tee-Object -FilePath <路徑>`）。部署之後不要再同時跑本機 Worker 連同一個測試 application，否則 Gateway 會有兩條連線。Gateway 印的 JSON 行有 `connect`、`ready`、`resumed`、`reconnect`、`close` 等 event，另外每次 alarm（約每 15 秒）一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`（沒連線時也會印），不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`，之後不再有統計行。Gateway 每 5 分鐘對一次帳，問每個頻道的房間是否還開著，拿掉沒有房間的頻道時印 `{"gateway":<shard>,"event":"reconcile","dropped":N,"kept":N}`。每個 shard 每個 UTC 日最多 Identify `floor(300 / shard 數)` 次（Resume 不算），用完時印 `{"gateway":<shard>,"event":"identify-cap","count":N}` 與 `[gateway] daily identify cap reached; waiting until <時間>`，這個 shard 停到下一個 UTC 日才重連。看到這行要擁有者處理，先查是什麼造成反覆 Identify（例如 token 失效或連續的 invalid session）。tail 輸出是多行縮排的 JSON，log 內容在 `logs[].message` 裡，整理方式見 checklist。房間閒置 30 分鐘或存活 12 小時就結束，Gateway 會跟著關閉，所以觀察要保持房間活動或分段進行。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
-- `wrangler.jsonc` 的 `observability.enabled` 是 false：Cloudflare 不保存 Workers Logs，log 只能用 `wrangler tail` 即時看（隱私權政策寫明錯誤紀錄不保存）。tail 的存檔裡有伺服器、頻道與訊息的 ID，整理完數字就刪除（封測 checklist 第 1 項）。
+- `wrangler.jsonc` 的 `observability.enabled` 是 false：Cloudflare 不保存 Workers Logs，log 只能用 `wrangler tail` 即時看（隱私權政策寫明錯誤紀錄不會保存在 Cloudflare）。tail 的存檔裡有伺服器、頻道與訊息的 ID，也可能有連線的 IP 位址，整理完數字就刪除（封測 checklist 第 1 項）。
 - 3b 的 `env.production` 要寫自己的 `routes`，因為 `routes` 會被環境繼承，不寫就會用到測試網域。
 
 ## 管理頁
@@ -575,4 +575,4 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - 進行中的房間在結束時刪除，只留下成績摘要（每個遊戲的解鎖數與前十名的名稱，沒有使用者 ID），保存到同一個頻道開了新房間，或 bot 被移出伺服器。
 - `/profile delete` 在伺服器或與 bot 的私訊裡都能用。
 - bot 被移出伺服器時，刪除這個伺服器的分數、設定、房間紀錄與成績摘要；沒有房間在進行時 bot 不連 Discord，所以要等下次連線才會發現並刪除。
-- 錯誤紀錄不保存：`wrangler.jsonc` 的 `observability.enabled` 是 false，只能用 `wrangler tail` 即時看。
+- 錯誤紀錄不會保存在 Cloudflare：`wrangler.jsonc` 的 `observability.enabled` 是 false，只能用 `wrangler tail` 即時看。營運者觀察服務狀況時存下的 tail 檔案裡有伺服器、頻道與訊息的 ID，也可能有連線的 IP 位址，整理完數字就刪除。

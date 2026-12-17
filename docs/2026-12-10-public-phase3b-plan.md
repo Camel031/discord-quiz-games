@@ -33,7 +33,7 @@ Spec：`docs/2026-12-09-public-multiroom-design.md` 第 5.3、10.2、12 節與�
 | Q13 | 大廳顯示的欄位與伺服器名稱的來源 | Task 4 | 設計文件 5.3 的五個欄位；進度是解鎖數/總數；名稱用 REST 取得（名稱 A） |
 | Q1 | 隱私權政策與服務條款 | Task 5 | 大廳與總榜的段落由執行者起草、擁有者確認；是否加英文版在本 task 上線前決定 |
 | Q2 | 正式環境的網域 | Task 5 | `game.camel0311.dev`，Workers Custom Domain |
-| Q6 | 花費上限 | Task 5 | 3a Task 12 已設定；上限是整個帳號的產品層級，正式環境上線後和測試環境一起算 |
+| Q6 | 花費上限 | Task 5 | 方案是 Workers Paid 時，3a Task 12 已設定；方案是 Free 時那一項略過（Ruling T12-2）。上限是整個帳號的產品層級，正式環境上線後和測試環境一起算 |
 | Q8 | 管理頁 | Task 5 | 正式環境也有 `/admin`，另建 Access 應用程式 |
 
 ## Global Constraints
@@ -192,7 +192,7 @@ Interfaces:
 - [ ] Step 2：跑 `node --test "tests/js/*.test.js"` 與 `npx vitest run`，預期 FAIL。
 - [ ] Step 3：實作。
 - [ ] Step 4：再跑，全部 PASS；pytest 全過。
-- [ ] Step 5：手動檢查：`wrangler dev` 下用 dev 路徑與 `applyScoreBatch` 準備資料（或在測試伺服器實際玩），`/leaderboard/` 四種狀態都看過一次（錯誤狀態用開發者工具擋掉 `/api/leaderboard`），375px 寬沒有橫向捲動。結果寫進 report。
+- [ ] Step 5：手動檢查：`npm run dev`（`wrangler dev --infer-origin-from-routes=false`）下用 dev 路徑與 `applyScoreBatch` 準備資料（或在測試伺服器實際玩），`/leaderboard/` 四種狀態都看過一次（錯誤狀態用開發者工具擋掉 `/api/leaderboard`），375px 寬沒有橫向捲動。結果寫進 report。
 - [ ] Step 6：Commit：`git add worker games/leaderboard wrangler.jsonc tests/js/board.test.js tests/js/texts.test.js tests/worker/leaderboard.test.js`，message `Add the cross-server leaderboard command and page`。
 
 ### Task 4：大廳
@@ -223,7 +223,7 @@ Interfaces:
 - [ ] Step 2：跑 `node --test "tests/js/*.test.js"` 與 `npx vitest run`，預期 FAIL。
 - [ ] Step 3：實作。
 - [ ] Step 4：再跑，全部 PASS；pytest 全過。
-- [ ] Step 5：手動檢查：`wrangler dev` 下開兩個列在大廳的房間（dev 路徑或測試伺服器），`/lobby/` 列出兩個、點進去是觀眾頁；結束一個後 30 秒內消失；四態都看過；375px 寬沒有橫向捲動。結果寫進 report。
+- [ ] Step 5：手動檢查：`npm run dev`（`wrangler dev --infer-origin-from-routes=false`）下開兩個列在大廳的房間（dev 路徑或測試伺服器），`/lobby/` 列出兩個、點進去是觀眾頁；結束一個後 30 秒內消失；四態都看過；375px 寬沒有橫向捲動。結果寫進 report。
 - [ ] Step 6：Commit：`git add worker games/lobby tests/js/lobbyview.test.js tests/worker/lobby.test.js tests/worker/room.test.js`，message `Add the public lobby`。
 
 ### Task 5：隱私權政策更新、正式環境與開放邀請
@@ -243,7 +243,7 @@ Interfaces:
   4. 儀表板 Workers & Pages 確認：`discord-quiz-games-production` 的網域只有 `game.camel0311.dev`，`discord-quiz-games` 的網域仍是 `game-beta.camel0311.dev`。
   5. 正式環境的 Access：照 3a Task 12 第 2 項建立 `game admin (production)`（`destinations` 是 `game.camel0311.dev/admin` 與 `game.camel0311.dev/admin/*`）與只允許擁有者的 policy，把 `aud` 填進 `env.production` 的 `ACCESS_AUD`（team domain 相同），再 `npx wrangler deploy --env production`。
   6. Discord：Interactions Endpoint URL `https://game.camel0311.dev/interactions`、Privacy Policy URL `https://game.camel0311.dev/about/privacy.html`、Terms of Service URL `https://game.camel0311.dev/about/terms.html`；`node tools/register_commands.mjs --global --vars .dev.vars.production`。
-  7. 花費上限：3a Task 12 設的是整個帳號的 Workers 與 Durable Objects 上限，確認 Spend Management 的金額把兩個環境一起算進去之後仍合理。
+  7. 花費上限：方案是 Workers Paid 時，3a Task 12 設的是整個帳號的 Workers 與 Durable Objects 上限，確認 Spend Management 的金額把兩個環境一起算進去之後仍合理。方案是 Free 時，3a 略過了這一項（Ruling T12-2），這裡記「略過（Free）」，並確認封測 checklist「3b 正式環境之前」已經記下方案的決定。
   8. 部署後確認表：`/dev/rooms` 404、`answers.json` 404、`/lobby/`、`/leaderboard/`、`/about/` 三頁 200；沒登入時 `/admin/api/rooms` 不是 200，登入 Access 後 `/admin/` 能打開；workers.dev 網址不再提供服務。
   9. 邀請網址放在哪裡由擁有者決定；上線後第一週每天看一次 `wrangler tail --env production` 與花費。
 
