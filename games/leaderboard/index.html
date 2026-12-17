@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>跨伺服器排行榜｜Discord 猜謎遊戲</title>
+  <link rel="stylesheet" href="/leaderboard/leaderboard.css">
+  <!-- Fires when leaderboard.js or board.js cannot be fetched; the page would otherwise stay on its loading text. -->
+  <script type="module" src="/leaderboard/leaderboard.js" onerror="console.error('[leaderboard] leaderboard.js or board.js failed to load'); var s = document.getElementById('status'); s.textContent = '頁面程式載入失敗，請重新整理頁面。'; s.className = 'message error';"></script>
+</head>
+<body>
+  <header class="bar"><h1>跨伺服器排行榜</h1></header>
+  <main>
+    <p class="lead">這裡的分數來自所有伺服器，只列出選擇公開的玩家。想上榜或想從榜上拿掉，可以在 Discord 用 <code>/profile</code> 設定。</p>
+    <p id="status" class="message" role="status">載入中…</p>
+    <div id="failure" class="failure" role="alert" hidden>
+      <p class="message error">載入失敗，請稍後重新整理頁面。</p>
+      <button id="retry" type="button">重試</button>
+    </div>
+    <p id="updated" class="muted" hidden></p>
+    <div id="boards" class="boards"></div>
+  </main>
+  <footer>
+    <nav aria-label="其他頁面">
+      <a href="/lobby/">大廳</a>
+      <a href="/about/privacy.html">隱私權政策</a>
+      <a href="/about/terms.html">服務條款</a>
+      <a href="/about/credits.html">資料來源</a>
+    </nav>
+  </footer>
+</body>
+</html>

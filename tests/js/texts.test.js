@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   safeName, rankingText, GAME_LABELS, leaderboardText, leaderboardFromRows, allGamesLeaderboardText,
-  FINAL_STANDINGS, roomSummaryMessages,
+  FINAL_STANDINGS, roomSummaryMessages, globalLeaderboardMessages,
 } from '../../worker/texts.js';
 import { recordGuess, topPlayers, topRepeats } from '../../worker/tally.js';
 
@@ -155,4 +155,28 @@ test('final standings with long names stay within the Discord limit', () => {
   const text = FINAL_STANDINGS + leaderboardText('universities', tally, [139, 139]);
   assert.ok(text.length <= DISCORD_MAX, `${text.length} characters`);
   assert.ok(!text.includes('x'.repeat(32)));
+});
+
+test('global leaderboard text', () => {
+  const header = 'Cross-server leaderboard: all games';
+  const rows = [
+    { name: 'A`b', points: 30, correct: 12 },
+    { name: 'Carol', points: 5, correct: 5 },
+  ];
+  assert.deepEqual(globalLeaderboardMessages([{ header, rows }]), [
+    `${header}\n\`\`\`\n 1. A'b  30 pts  (12 correct)\n 2. Carol  5 pts  (5 correct)\n\`\`\``,
+  ]);
+  assert.deepEqual(globalLeaderboardMessages([{ header, rows: [] }]), [`${header}\nNo one is on the board yet.`]);
+});
+
+test('a long global leaderboard is split per board', () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({ name: `${i}${'長'.repeat(99)}`, points: 99999, correct: 99999 }));
+  const boards = ['all games', 'Taiwan universities', 'Taiwan live houses', 'Taiwan music festivals'].map((label) => ({
+    header: `Cross-server leaderboard: ${label}`,
+    rows,
+  }));
+  const messages = globalLeaderboardMessages(boards);
+  assert.equal(messages.length, 4);
+  boards.forEach((board, i) => assert.ok(messages[i].startsWith(`${board.header}\n`)));
+  for (const message of messages) assert.ok(message.length <= DISCORD_MAX, `${message.length} characters`);
 });

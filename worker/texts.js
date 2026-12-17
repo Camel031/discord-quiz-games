@@ -80,3 +80,19 @@ export function roomSummaryMessages({ games }) {
   if (whole.length <= MESSAGE_MAX_CHARS) return [whole];
   return [`${SUMMARY_HEADER}\n${sections[0]}`, ...sections.slice(1)];
 }
+
+const GLOBAL_EMPTY = 'No one is on the board yet.';
+
+/**
+ * The messages of /rank global. boards is [{ header, rows }] with rows { name, points, correct }.
+ * One message when everything fits in Discord's limit, otherwise one per board.
+ */
+export function globalLeaderboardMessages(boards) {
+  const sections = boards.map(({ header, rows }) => {
+    if (rows.length === 0) return `${header}\n${GLOBAL_EMPTY}`;
+    const lines = rows.map((row, i) => `${String(i + 1).padStart(2)}. ${safeName(row.name)}  ${row.points} pts  (${row.correct} correct)`);
+    return `${header}\n\`\`\`\n${lines.join('\n')}\n\`\`\``;
+  });
+  const whole = sections.join('\n');
+  return whole.length <= MESSAGE_MAX_CHARS ? [whole] : sections;
+}

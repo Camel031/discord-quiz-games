@@ -112,6 +112,24 @@ export function topAllScores(db, guildId, n) {
   );
 }
 
+/**
+ * The cross-server leaderboard: public players only, summed over days, for one game or (game null)
+ * every game. Returns [{ name, points, correct }] with the profile's display name and no user ID.
+ */
+export async function topGlobalScores(db, game, n) {
+  const { results } = await db
+    .prepare(
+      `SELECT p.display_name AS name, SUM(g.points) AS points, SUM(g.correct) AS correct
+       FROM global_scores g JOIN profiles p ON p.user_id = g.user_id
+       WHERE p.public = 1 AND (? IS NULL OR g.game = ?)
+       GROUP BY g.user_id, p.display_name HAVING SUM(g.points) > 0
+       ORDER BY points DESC, correct DESC, g.user_id LIMIT ?`,
+    )
+    .bind(game, game, n)
+    .all();
+  return results.map((r) => ({ name: r.name, points: r.points, correct: r.correct }));
+}
+
 /** Delete one game's scores in a server, or every game's when game is null. Returns the rows deleted. */
 export async function resetScores(db, guildId, game = null) {
   const stmt =

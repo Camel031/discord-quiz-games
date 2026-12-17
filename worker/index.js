@@ -1,6 +1,7 @@
 import { handleAdmin, isAdminPath, isAdminSpelling, missingPage } from './admin.js';
 import { CLIENT_HEADER, clientKey } from './clientkey.js';
 import { handleInteraction } from './interactions.js';
+import { cachedLeaderboard } from './leaderboard.js';
 import { purgeExpired } from './privacy.js';
 import { closeRoom, findOpenRoom, openRoom, roomName } from './registry.js';
 
@@ -11,7 +12,7 @@ export { ConnectionsDO } from './connections.js';
 // Keep in step with run_worker_first in wrangler.jsonc. Its admin entries ("/admin", "/admin/*",
 // "/admin.html", "/*%*", "//*") are left out: route() answers the admin paths and their other
 // spellings first (admin.js), and any other path with "%" or "//" goes on to the static assets.
-const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//];
+const WORKER_FIRST = [/^\/r\//, /^\/ws\//, /^\/interactions$/, /^\/dev\//, /^\/festivals\/img\//, /^\/api\//];
 
 const CODE_RE = /^[a-z0-9]{10}$/;
 const OBJECT_ID_RE = /^[0-9a-f]{64}$/;
@@ -19,6 +20,7 @@ const ROOM_GONE = 4004; // WebSocket close code: the room ended or does not exis
 const ROOM_PAGE = /^\/r\/([^/]+)$/;
 const ROOM_SOCKET = /^\/ws\/([^/]+)$/;
 const FESTIVAL_IMAGE = /^\/festivals\/img\/([A-Za-z0-9-]+)\.webp$/;
+const API_LEADERBOARD = '/api/leaderboard';
 const DEV_ROOMS = /^\/dev\/rooms$/;
 const DEV_ROOM_MESSAGES = /^\/dev\/rooms\/([^/]+)\/messages$/;
 const DEV_ROOM_DISCORD = /^\/dev\/rooms\/([^/]+)\/discord$/;
@@ -156,6 +158,18 @@ async function devRoutes(request, env) {
   return json(await roomStub(env, room).chatMessage({ messageId, guildId, channelId, authorId, name, content }));
 }
 
+// The public cross-server leaderboard: names and points of the players who chose to be public.
+async function leaderboard(env) {
+  try {
+    const res = Response.json(await cachedLeaderboard(env.DB, Date.now()));
+    res.headers.set('Cache-Control', 'no-store');
+    return res;
+  } catch (err) {
+    console.error(`leaderboard failed: ${err?.message ?? err}`);
+    return json({ error: 'The leaderboard could not be read.' }, 500);
+  }
+}
+
 async function route(request, env, ctx) {
   const { pathname } = new URL(request.url);
   // Before any other route, for every method: nothing of the admin page without the owner's token.
@@ -169,6 +183,7 @@ async function route(request, env, ctx) {
     const image = pathname.match(FESTIVAL_IMAGE);
     if (image) return festivalImage(request, env, image[1]);
   }
+  if (pathname === API_LEADERBOARD && request.method === 'GET') return leaderboard(env);
   if (pathname === '/interactions') {
     return request.method === 'POST' ? handleInteraction(request, env, ctx) : new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
   }

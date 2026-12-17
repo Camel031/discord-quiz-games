@@ -35,6 +35,8 @@ export const GLOBAL_DAY_OFFSET_MS = 8 * 60 * 60 * 1000;
 export const ALARM_RETRY_BASE_MS = 60_000;
 export const ALARM_RETRY_MAX_MS = 30 * 60_000;
 export const RANK_SIZE = 10;
+// The cross-server leaderboard (/api/leaderboard) is read from D1 at most this often per Worker isolate.
+export const LEADERBOARD_CACHE_MS = 60_000;
 // How often a Gateway checks its channels against their rooms, and a room checks itself
 // against D1 and the Gateway.
 export const RECONCILE_MS = 5 * 60 * 1000;

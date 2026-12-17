@@ -1,0 +1,107 @@
+/*
+ * The cross-server leaderboard: plain, in the greys and fonts of the admin page. Rows are a grid
+ * whose name column wraps, so the page never scrolls sideways at 375 px.
+ */
+:root {
+  --bar: #18191c;
+  --page: #f2f2f3;
+  --panel: #ffffff;
+  --text: #1d1e22;
+  --muted: #565961;
+  --line: #d9dade;
+  --control: #80838c;
+  --hover: #ececef;
+  --error: #b3261e;
+  --focus: #0b57a4;
+  --link: #0b57a4;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: system-ui, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.bar { padding: 0 16px; background: var(--bar); color: #ffffff; }
+.bar h1 { margin: 0; font-size: 18px; line-height: 46px; }
+
+main { max-width: 56rem; margin: 0 auto; padding: 16px 12px 24px; }
+.lead { margin: 0 0 12px; }
+.message { margin: 4px 0; color: var(--muted); }
+.message.error { color: var(--error); font-weight: 600; }
+.muted { margin: 12px 0 0; color: var(--muted); font-size: 14px; }
+code {
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--hover);
+  font-family: ui-monospace, Consolas, "Courier New", monospace;
+  font-size: 0.92em;
+}
+
+.failure { margin: 4px 0 12px; }
+button {
+  min-height: 36px;
+  padding: 2px 16px;
+  border: 1px solid var(--control);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.boards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 12px;
+}
+.board {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.board h2 { margin: 0 0 8px; font-size: 17px; }
+
+.rows { margin: 0; padding: 0; list-style: none; }
+.rows li {
+  display: grid;
+  grid-template-columns: 2em minmax(0, 1fr) auto auto;
+  gap: 4px 10px;
+  align-items: baseline;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+  font-variant-numeric: tabular-nums;
+}
+.rows li:last-child { border-bottom: 0; }
+.rank { color: var(--muted); text-align: right; }
+.name { min-width: 0; }
+.points { font-weight: 600; white-space: nowrap; }
+.correct { color: var(--muted); font-size: 14px; white-space: nowrap; }
+
+footer { padding: 0 12px 32px; text-align: center; }
+footer nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 8px; }
+footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px;
+  color: var(--link);
+  text-underline-offset: 3px;
+}
+
+/* A very narrow screen: the correct count moves under the name. */
+@media (max-width: 26rem) {
+  .rows li { grid-template-columns: 2em minmax(0, 1fr) auto; }
+  .correct { grid-column: 2 / -1; }
+}

@@ -1,11 +1,13 @@
 import { PERMISSIONS } from './commands.js';
 import { gameByKey } from './games.js';
 import { RANK_SIZE } from './limits.js';
+import { cachedLeaderboard } from './leaderboard.js';
 import { findOpenRoomInChannel, listOpenRooms, roomName } from './registry.js';
 import { resetScores, topAllScores, topRepeatScores, topScores } from './scores.js';
-import { GAME_LABELS, allGamesLeaderboardText, leaderboardFromRows } from './texts.js';
+import { GAME_LABELS, allGamesLeaderboardText, globalLeaderboardMessages, leaderboardFromRows } from './texts.js';
 
 const ALL = 'all';
+const GLOBAL = 'global';
 const UNKNOWN_GAME = 'Unknown game.';
 const ROOM_MAY_ADD = ' A running room may still add a few points from before the reset.';
 
@@ -27,11 +29,25 @@ async function defaultRankGame(env, guildId, channelId) {
   return gameByKey(current) ? current : ALL;
 }
 
+/** /rank global: the first message replaces the deferred reply, any others follow it. */
+async function globalRank(env, discord, token) {
+  const data = await cachedLeaderboard(env.DB, Date.now());
+  const header = (label) => `Cross-server leaderboard: ${label}`;
+  const messages = globalLeaderboardMessages([
+    { header: header('all games'), rows: data.total.rows },
+    ...data.games.map((game) => ({ header: header(GAME_LABELS[game.key] ?? game.key), rows: game.rows })),
+  ]);
+  const [first, ...rest] = messages;
+  await discord.editOriginal(token, { content: first });
+  for (const content of rest) await discord.followUp(token, { content });
+}
+
 export async function rankCommand({ env, discord, interaction }) {
   const { guild_id: guildId, channel_id: channelId, token } = interaction;
   const edit = (content) => discord.editOriginal(token, { content });
   const game = gameOptionValue(interaction) ?? (await defaultRankGame(env, guildId, channelId));
 
+  if (game === GLOBAL) return globalRank(env, discord, token);
   if (game === ALL) return edit(allGamesLeaderboardText(await topAllScores(env.DB, guildId, RANK_SIZE)));
   if (!gameByKey(game)) return edit(UNKNOWN_GAME);
   const [top, repeats] = await Promise.all([

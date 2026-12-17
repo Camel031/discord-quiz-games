@@ -29,12 +29,16 @@ const gameOption = (required) => ({
   required,
   choices: choices(),
 });
-const scoreOption = (required) => ({
+const scoreOption = (required, withGlobal = false) => ({
   type: STRING_OPTION,
   name: 'game',
-  description: 'Which game, or all',
+  description: withGlobal ? 'Which game, all, or the cross-server board' : 'Which game, or all',
   required,
-  choices: [...choices(), { name: 'All games', value: 'all' }],
+  choices: [
+      ...choices(),
+      { name: 'All games', value: 'all' },
+      ...(withGlobal ? [{ name: 'Cross-server leaderboard', value: 'global' }] : []),
+    ],
 });
 const MANAGE_SERVER_ONLY = '32';
 
@@ -53,7 +57,7 @@ export const COMMANDS = [
   { name: 'game', description: 'Switch the game in this channel', options: [gameOption(true)], ...IN_SERVERS },
   { name: 'host', description: 'Get a new host link for this channel', ...IN_SERVERS },
   { name: 'rooms', description: 'List the quiz rooms running in this server', ...IN_SERVERS },
-  { name: 'rank', description: "Show this server's leaderboard", options: [scoreOption(false)], ...IN_SERVERS },
+  { name: 'rank', description: "Show this server's leaderboard", options: [scoreOption(false, true)], ...IN_SERVERS },
   {
     name: 'reset',
     description: "Reset this server's scores",
