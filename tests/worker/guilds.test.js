@@ -80,6 +80,19 @@ describe('host role', () => {
     }
   });
 
+  it('the @everyone role as host role lets every member host', async () => {
+    // The @everyone role has the server's ID and is never listed in a member's roles.
+    const guildId = '1000000000000000301';
+    await setRole(guildId, guildId);
+    const member = { guildId, channelId: 'c-everyone', permissions: '0', roles: [], userId: 'anyone' };
+    await interact(command('start', member));
+    expect(await roomRows(guildId)).toHaveLength(1);
+    expect(edits()[0]).toMatch(/^Host link/);
+    devRecorder.clear();
+    await interact(command('end', { ...member, userId: 'someone-else' }));
+    expect(edits()[0]).toMatch(/^Room ended\.$/);
+  });
+
   it('without the role or manage channels start is refused', async () => {
     const guildId = 'g-norole';
     await setRole(guildId, 'r1');

@@ -30,8 +30,13 @@ export async function listSettingsGuildIds(db) {
 
 const hasBit = (bits, flag) => (bits & flag) === flag;
 
-/** Whether a member may host: Manage Channels, Administrator, or the server's host role. */
-export function canHost({ memberBits, memberRoles, hostRoleId }) {
+/**
+ * Whether a member may host: Manage Channels, Administrator, or the server's host role. The
+ * @everyone role has the server's ID and is never listed in a member's roles, so as the host role
+ * it lets every member host (Ruling F-2).
+ */
+export function canHost({ memberBits, memberRoles, hostRoleId, guildId }) {
   if (hasBit(memberBits, PERMISSIONS.MANAGE_CHANNELS) || hasBit(memberBits, PERMISSIONS.ADMINISTRATOR)) return true;
-  return hostRoleId !== null && memberRoles.includes(hostRoleId);
+  if (hostRoleId === null) return false;
+  return hostRoleId === guildId || memberRoles.includes(hostRoleId);
 }

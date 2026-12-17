@@ -95,10 +95,14 @@ async function accessKeys(teamDomain, now, { refresh = false } = {}) {
   return body.keys;
 }
 
-function denied(reason) {
-  console.warn('[admin] access denied', reason);
+function denied(reason, ...hint) {
+  console.warn('[admin] access denied', reason, ...hint);
   return null;
 }
+
+// ACCESS_TEAM_DOMAIN as Access writes it in iss, https://<team>.cloudflareaccess.com, however
+// it was typed: with or without the scheme (or with http://), with trailing slashes or spaces.
+const teamOrigin = (value) => `https://${value.trim().replace(/^[a-z]+:\/\//i, '').replace(/\/+$/, '')}`;
 
 /**
  * The owner behind this request, as { email }, or null. Null also when ACCESS_TEAM_DOMAIN or
@@ -106,11 +110,14 @@ function denied(reason) {
  * reason, never the token or the email.
  */
 export async function requireAccess(request, env, now) {
-  const teamDomain = env.ACCESS_TEAM_DOMAIN;
+  const typed = env.ACCESS_TEAM_DOMAIN;
   const aud = env.ACCESS_AUD;
-  if (typeof teamDomain !== 'string' || teamDomain === '' || typeof aud !== 'string' || aud === '') {
+  if (typeof typed !== 'string' || typed.trim() === '' || typeof aud !== 'string' || aud === '') {
     return denied('not-configured');
   }
+  const teamDomain = teamOrigin(typed);
+  // A wrong team domain shows up as a failed certs fetch or as iss; those logs name the setting.
+  const teamHint = `(ACCESS_TEAM_DOMAIN is ${teamDomain})`;
   const token = request.headers.get(ACCESS_HEADER);
   if (!token) return denied('missing');
   const check = async (refresh) =>
@@ -121,8 +128,9 @@ export async function requireAccess(request, env, now) {
     // Access may have rotated its key since the keys were kept.
     if (!result.ok && result.reason === 'kid') result = await check(true);
   } catch (err) {
-    console.error('[admin] checking the Access token failed', err?.message ?? err);
+    console.error(`[admin] checking the Access token failed ${teamHint}`, err?.message ?? err);
     return denied('certs');
   }
-  return result.ok ? { email: result.email } : denied(result.reason);
+  if (result.ok) return { email: result.email };
+  return result.reason === 'iss' ? denied('iss', teamHint) : denied(result.reason);
 }

@@ -167,6 +167,39 @@ describe('requireAccess', () => {
     expect(await requireAccess(request(token), configured, now + 2)).toBeNull();
   });
 
+  it('a team domain with a trailing slash or without https:// is read as the team', async () => {
+    const spy = serveCerts(vi, () => ({ keys }));
+    const now = freshNow();
+    const token = await signJwt(claims(now), { key });
+    const bare = TEAM.replace('https://', '');
+    for (const teamDomain of [`${TEAM}/`, bare, `${bare}/`, ` ${TEAM} `, TEAM.replace('https://', 'http://')]) {
+      expect(await requireAccess(request(token), { ...configured, ACCESS_TEAM_DOMAIN: teamDomain }, now)).toEqual({ email: EMAIL });
+    }
+    // serveCerts fails any other URL, and the keys are kept for the team, not for how it was written.
+    expect(certFetches(spy)).toBe(1);
+  });
+
+  it('a denial that a wrong team domain may cause names the setting', async () => {
+    serveCerts(vi, () => ({ keys }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const now = freshNow();
+    const other = 'https://other.cloudflareaccess.com';
+    const token = await signJwt(claims(now), { key });
+    // Another team's keys cannot be fetched here (serveCerts fails them).
+    expect(await requireAccess(request(token), { ...configured, ACCESS_TEAM_DOMAIN: other }, now)).toBeNull();
+    expect(error.mock.calls).toEqual([
+      [`[admin] checking the Access token failed (ACCESS_TEAM_DOMAIN is ${other})`, `unexpected fetch of ${other}/cdn-cgi/access/certs`],
+    ]);
+    // The keys are right but the token names another team.
+    const foreign = await signJwt(claims(now, { iss: other }), { key });
+    expect(await requireAccess(request(foreign), configured, now)).toBeNull();
+    expect(warn.mock.calls).toEqual([
+      ['[admin] access denied', 'certs'],
+      ['[admin] access denied', 'iss', `(ACCESS_TEAM_DOMAIN is ${TEAM})`],
+    ]);
+  });
+
   it('a denial is logged with its reason, without the token or the email', async () => {
     serveCerts(vi, () => ({ keys }));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});

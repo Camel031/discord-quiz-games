@@ -53,6 +53,7 @@ function helpText() {
     '/settings host-role [role]: set or clear the role that may host (Manage Server)',
     '/profile delete: delete your quiz scores in every server',
     '/help: show this message',
+    '/start, /end, /game and /host need Manage Channels or the host role',
     'Games:',
     ...GAMES.map((game) => `${game.key}: ${game.title}`),
   ].join('\n');
@@ -145,7 +146,7 @@ async function roomCommand({ env, discord, interaction, origin, name, hostUserId
   if (!room) return edit(NO_ROOM);
   if (!privileged && room.hostUserId !== hostUserId) {
     const { hostRoleId } = await getGuildSettings(env.DB, guildId);
-    if (!canHost({ memberBits, memberRoles, hostRoleId })) return edit(NEED_MANAGE);
+    if (!canHost({ memberBits, memberRoles, hostRoleId, guildId })) return edit(NEED_MANAGE);
   }
   const stub = roomStub(env, guildId, channelId);
 
@@ -240,7 +241,7 @@ export async function handleInteraction(request, env, ctx) {
         console.error(`interaction /start could not read the settings: ${err?.message ?? err}`);
         return reply(FAILED);
       }
-      if (!canHost({ memberBits, memberRoles, hostRoleId })) return reply(NEED_MANAGE);
+      if (!canHost({ memberBits, memberRoles, hostRoleId, guildId: interaction.guild_id })) return reply(NEED_MANAGE);
     }
     const appBits = parseBits(interaction.app_permissions);
     const missing = has(appBits, PERMISSIONS.ADMINISTRATOR)
