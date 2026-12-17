@@ -291,7 +291,7 @@ curl.exe -s -o NUL -w '%{http_code}' 'https://discord-quiz-games.<子網域>.wor
 - `reconcile`、`identify-cap`、`cleanup`、`guild-delete`：同一個 snippet 會列出這四種 event，完整的那一行放在 `text` 欄。
   - `reconcile`：Gateway 每 5 分鐘對一次帳，拿掉沒有房間的頻道時印一行，`dropped` 是拿掉幾個頻道。
   - `identify-cap`：這個 shard 當天（UTC）的 Identify 次數用完，停到下一個 UTC 日才重連。出現就要處理，通過標準要求沒有這一行。
-  - `cleanup`：每次 READY 之後，清除 bot 已經不在的伺服器的資料，每次最多 5 個伺服器。`removed` 是清掉幾個伺服器，`remaining` 是留給下一次 READY 的伺服器數（超過 5 個的部分，加上這次清除失敗的），`skipped` 有值表示這次沒有清，值是原因。
+  - `cleanup`：每次 READY 之後，清除 bot 已經不在的伺服器的資料，每次最多 5 個伺服器，從清單裡隨機的位置開始取，一直清不完的伺服器就不會擋住其他伺服器。`removed` 是資料全部清掉的伺服器數，`remaining` 是留給下一次 READY 的伺服器數（這次沒輪到的，加上清除失敗或還留著房間紀錄的），`skipped` 有值表示這次沒有清，值是原因。
   - `guild-delete`：bot 被移出一個伺服器時，清除那個伺服器的資料。`erased` 是這次清掉幾筆房間紀錄（每次最多 40 筆），`remaining` 是還留著的筆數，留給之後的 READY。
 - 429 與 403：snippet 的 `discord-429`、`discord-403` 次數，來自 Worker 印出的 `discord <方法> <路徑> failed with status <code>`。
 - 4029：房間擋下一條連線時印 `[room] refused a connection with <code> (<原因>)`，snippet 列成 `refused-<code>`。4029 是這個網路的連線數已達上限，觀眾頁會顯示「這個網路的連線數已達上限，稍後自動重試」；4001 是房間或全站已滿，4004 是房間沒開著。用 `refused-4029` 的次數判斷每個網路同時 30 條的上限是不是太低。

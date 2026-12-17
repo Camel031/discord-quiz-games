@@ -104,6 +104,23 @@ function withFailingRoom(guildId, channelId, method) {
   return { ...env, ROOM: { getByName } };
 }
 
+/** A copy of env in which end() fails in the Room DOs of the given [guildId, channelId] pairs. */
+function withFailingEnds(channels) {
+  const names = new Set(channels.map(([guildId, channelId]) => roomName(guildId, channelId)));
+  const getByName = (name) => {
+    const stub = env.ROOM.getByName(name);
+    if (!names.has(name)) return stub;
+    return {
+      info: () => stub.info(),
+      dropPendingScores: (game) => stub.dropPendingScores(game),
+      end: async () => {
+        throw new Error('room is unreachable');
+      },
+    };
+  };
+  return { ...env, ROOM: { getByName } };
+}
+
 const edits = () => devRecorder.calls.filter((c) => c.method === 'editOriginal').map((c) => c.args[1].content);
 const userRows = (userId) =>
   env.DB.prepare('SELECT guild_id, points FROM scores WHERE user_id = ? ORDER BY guild_id').bind(userId).all().then((r) => r.results);
@@ -461,5 +478,37 @@ describe('READY cleanup', () => {
     expect(second).toMatchObject({ remaining: 0, skipped: null });
     expect([...first.removed, ...second.removed].sort()).toEqual([...gone].sort());
     for (const guildId of gone) expect(await countIn('scores', guildId)).toBe(0);
+  });
+
+  it('servers left over from earlier runs do not keep the others waiting', async () => {
+    const present = newId();
+    const everyOther = { shard: 0, shardCount: 1, presentIds: [present], registeredGuildIds: [] };
+    // Start from a D1 where every other server of shard 0 is gone.
+    await cleanupGuilds(env, { ...everyOther, ...ALL });
+    // The first servers each have a room that cannot end, so removing one always leaves a record.
+    const stuck = [];
+    for (let i = 0; i < CLEANUP_GUILDS_PER_RUN; i += 1) {
+      const guildId = newId();
+      const { channelId } = await openTestRoom(guildId, newId());
+      stuck.push([guildId, channelId]);
+    }
+    const later = [newId(), newId()];
+    for (const guildId of later) await endedRoom(guildId, newId());
+    // random picks where a run starts in the sorted list of servers.
+    const run = (start) => cleanupGuilds(withFailingEnds(stuck), { ...everyOther, random: () => start });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // A run from the first server reaches only the stuck ones, and they count as remaining.
+      expect(await run(0)).toEqual({ removed: [], remaining: CLEANUP_GUILDS_PER_RUN + later.length, skipped: null });
+      // A run that starts further on reaches the servers behind them.
+      const second = await run(0.75);
+      expect([...second.removed].sort()).toEqual([...later].sort());
+      expect(second.remaining).toBe(CLEANUP_GUILDS_PER_RUN);
+    } finally {
+      errors.mockRestore();
+      // The stuck rooms end in a cleanup that can reach them.
+      await cleanupGuilds(env, { ...everyOther, ...ALL });
+    }
+    for (const guildId of [...later, ...stuck.map(([guildId]) => guildId)]) expect(await countIn('rooms', guildId)).toBe(0);
   });
 });

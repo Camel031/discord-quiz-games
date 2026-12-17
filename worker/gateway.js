@@ -320,7 +320,8 @@ export class GatewayDO extends DurableObject {
       presentIds,
       registeredGuildIds,
     });
-    // remaining: servers left for the next READY (more than one run takes, or failed).
+    // remaining: servers left for the next READY (not reached in this run, failed, or with room
+    // records left).
     this.#log('cleanup', { removed: removed.length, remaining, skipped });
   }
 

@@ -2,7 +2,8 @@ import { env } from 'cloudflare:workers';
 import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { GATEWAY_URL, INTENTS, nextUtcDayAt, utcDay } from '../../worker/gatewaycore.js';
-import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET } from '../../worker/limits.js';
+import { GATEWAY_CHECK_MS, IDENTIFY_DAILY_BUDGET, ROOM_ERASE_BATCH } from '../../worker/limits.js';
+import { cleanupGuilds } from '../../worker/privacy.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { applyScoreBatch } from '../../worker/scores.js';
 import { applySchema, waitFor } from './helpers.js';
@@ -601,7 +602,16 @@ describe('guild removal', () => {
   it('READY triggers the cleanup', async () => {
     const guildId = '1000000000000000043';
     const gone = '1000000000000000044';
+    const big = '1000000000000000045';
+    // Start from a D1 where no other server of this file waits to be removed: the counts in the
+    // log line are then this test's own, however many servers the tests above leave behind.
+    await cleanupGuilds(env, { shard: 0, shardCount: 1, presentIds: [guildId], registeredGuildIds: [], limit: Infinity });
     await seedScore(gone);
+    // More ended rooms than one removal erases, so this server is left over for the next READY.
+    const insert = env.DB.prepare('INSERT INTO rooms (code, guild_id, channel_id, host_user_id, created_at, ended_at) VALUES (?, ?, ?, ?, ?, ?)');
+    await env.DB.batch(
+      Array.from({ length: ROOM_ERASE_BATCH + 1 }, (_, i) => insert.bind(`ready-${i}`, big, '2000000000000000042', 'host-1', i, i + 1)),
+    );
     const { stub, socket } = await connectedGateway('gateway:test-ready-cleanup', guildId, '2000000000000000041');
     const logs = vi.spyOn(console, 'log');
     try {
@@ -615,12 +625,11 @@ describe('guild removal', () => {
         () => logs.mock.calls.map(([text]) => String(text)).find((text) => text.includes('"event":"cleanup"')),
         10_000,
       );
-      const logged = JSON.parse(line);
-      expect(logged).toMatchObject({ gateway: 0, event: 'cleanup', remaining: 0, skipped: null });
-      expect(logged.removed).toBeGreaterThanOrEqual(1);
+      expect(JSON.parse(line)).toEqual({ gateway: 0, event: 'cleanup', removed: 1, remaining: 1, skipped: null });
     } finally {
       logs.mockRestore();
     }
     expect(await scoreCount(gone)).toBe(0);
+    expect(await env.DB.prepare('SELECT COUNT(*) AS n FROM rooms WHERE guild_id = ?').bind(big).first('n')).toBe(1);
   }, 20_000);
 });
