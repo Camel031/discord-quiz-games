@@ -22,6 +22,14 @@ export const GATEWAY_CHECK_MS = 15_000;
 export const CLIENT_MESSAGE_MAX_CHARS = 4096;
 export const SCORE_FLUSH_MS = 10_000;
 export const SCORE_RETRY_MS = 60_000;
+// A room's points count on the cross-server leaderboard once this many different players have
+// answered correctly in it (design 10.2); the points from before then count too.
+export const GLOBAL_MIN_PLAYERS = 3;
+// Points one player can add to the cross-server leaderboard per game and day (owner decision Q10).
+// The server's own board has no cap.
+export const GLOBAL_DAILY_CAP_PER_GAME = 100;
+// Leaderboard days start at midnight in Taipei (Q12); Asia/Taipei is UTC+8 all year, without DST.
+export const GLOBAL_DAY_OFFSET_MS = 8 * 60 * 60 * 1000;
 // A room whose end failed tries again this long after the first failure, twice as long after each
 // further one, but never waits longer than the maximum. The runtime's own alarm retries stop after six.
 export const ALARM_RETRY_BASE_MS = 60_000;

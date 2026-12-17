@@ -5,9 +5,10 @@ import { dropFromTally, isEmptyTally, recordGuess } from './tally.js';
  * The scores a room has not written to D1 yet, stored with the room as plain JSON:
  * { nextSeq, pending, inflight, dueAt, retryAt }
  * - pending: a tally of the guesses since the last batch was taken.
- * - inflight: { seq, games } being written; it stays, with the same seq, until D1 has it, so a
- *   retry after a failure or a restart is recognised by D1 (score_flushes) and counted once.
- * - dueAt: when pending should be written; retryAt: when a failed inflight batch is tried again.
+ * - inflight: { seq, games, ...extra } being written; it stays, with the same seq and the extra
+ *   fields takeBatch gave it (the leaderboard part), until D1 has it, so a retry after a failure or
+ *   a restart is recognised by D1 (score_flushes) and counted once.
+ * - dueAt: when pending should be written; retryAt: when a failed write is tried again.
  * Every function but nextFlushAt changes the buffer it is given.
  */
 export function newScoreBuffer() {
@@ -20,15 +21,22 @@ export function recordPending(buffer, game, userId, name, result, now) {
   buffer.dueAt ??= now + SCORE_FLUSH_MS;
 }
 
-/** The batch to write: the inflight one, else pending made inflight under a new seq; null when nothing waits. */
-export function takeBatch(buffer) {
+/**
+ * The batch to write: the inflight one as it was taken, else pending made inflight under a new seq
+ * with the fields of extra; null when nothing waits.
+ */
+export function takeBatch(buffer, extra = {}) {
   if (buffer.inflight !== null) return buffer.inflight;
   const games = buffer.pending;
   buffer.pending = {};
   buffer.dueAt = null;
-  // Only empty games (left by dropScores) or nothing at all: nothing is due.
-  if (isEmptyTally(games)) return null;
-  buffer.inflight = { seq: buffer.nextSeq, games };
+  // Only empty games (left by dropScores) or nothing at all: nothing is due, and a write that
+  // failed before it took a batch has nothing left to retry.
+  if (isEmptyTally(games)) {
+    buffer.retryAt = null;
+    return null;
+  }
+  buffer.inflight = { ...extra, seq: buffer.nextSeq, games };
   buffer.nextSeq += 1;
   return buffer.inflight;
 }
@@ -39,14 +47,18 @@ export function batchApplied(buffer) {
   buffer.retryAt = null;
 }
 
-/** Writing the inflight batch failed; it is kept and tried again later. */
+/**
+ * Writing failed: the inflight batch, which is kept, or a read that taking the next batch needed.
+ * Either is tried again later.
+ */
 export function batchFailed(buffer, now) {
   buffer.retryAt = now + SCORE_RETRY_MS;
 }
 
 /**
- * Forget a game, a player or both (dropFromTally's options) in pending and in the inflight batch.
- * An inflight batch left with no player is dropped, and its seq is never used again.
+ * Forget a game, a player or both (dropFromTally's options) in pending and in the inflight batch,
+ * whose leaderboard rows go the same way. An inflight batch left with no player is dropped, and
+ * its seq is never used again.
  */
 export function dropScores(buffer, { game = null, userId = null } = {}) {
   dropFromTally(buffer.pending, { game, userId });
@@ -56,6 +68,13 @@ export function dropScores(buffer, { game = null, userId = null } = {}) {
   }
   if (buffer.inflight === null) return;
   dropFromTally(buffer.inflight.games, { game, userId });
+  const { globalRows } = buffer.inflight;
+  if (globalRows !== undefined) {
+    // A row stays when it is of another game or of another player than the ones forgotten.
+    buffer.inflight.globalRows = globalRows.filter(
+      (row) => (game !== null && row.game !== game) || (userId !== null && row.userId !== userId),
+    );
+  }
   if (isEmptyTally(buffer.inflight.games)) {
     buffer.inflight = null;
     buffer.retryAt = null; // nothing is left to retry

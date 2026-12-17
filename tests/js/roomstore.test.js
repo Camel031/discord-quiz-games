@@ -69,9 +69,9 @@ test('saving part of a record keeps the rest', () => {
 
 test('the record keys come in order', () => {
   const kv = fakeKv();
-  saveRoom(kv, { summary: { games: [] }, ...record });
+  saveRoom(kv, { summary: { games: [] }, global: { players: ['u2'], credited: {} }, ...record });
   assert.deepEqual(Object.keys(loadRoom(kv)), [
-    'meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores', 'summary',
+    'meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores', 'global', 'summary',
   ]);
 });
 

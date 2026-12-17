@@ -51,6 +51,29 @@ describe('score batches', () => {
     expect(await count('SELECT COUNT(*) AS n FROM scores WHERE guild_id = ?', g)).toBe(0);
   });
 
+  it('global points are capped per player, game and day', async () => {
+    const g = 'g-cap';
+    const games = { universities: { 'cap-u1': stats('A', 70, 70, 70) } };
+    const globalRows = [{ userId: 'cap-u1', game: 'universities', points: 70, correct: 70 }];
+    const write = (seq, day, now, rows = globalRows) =>
+      applyScoreBatch(env.DB, { roomCode: 'r-cap', guildId: g, seq, games, globalRows: rows, day, now });
+    expect(await write(1, '2026-12-10', 1000)).toBe('applied');
+    expect(await write(2, '2026-12-10', 2000)).toBe('applied');
+    // Another day and another game have caps of their own; a duplicate batch adds nothing.
+    await write(3, '2026-12-11', 3000, [...globalRows, { userId: 'cap-u1', game: 'festivals', points: 130, correct: 3 }]);
+    expect(await write(3, '2026-12-11', 3000)).toBe('duplicate');
+    const { results } = await env.DB
+      .prepare("SELECT game, day, points, correct, updated_at FROM global_scores WHERE user_id = 'cap-u1' ORDER BY day, game")
+      .all();
+    expect(results).toEqual([
+      { game: 'universities', day: '2026-12-10', points: 100, correct: 140, updated_at: 2000 },
+      { game: 'festivals', day: '2026-12-11', points: 100, correct: 3, updated_at: 3000 },
+      { game: 'universities', day: '2026-12-11', points: 70, correct: 70, updated_at: 3000 },
+    ]);
+    // The server's own board has no cap.
+    expect((await topScores(env.DB, g, 'universities', 10))[0].points).toBe(210);
+  });
+
   it('a batch of 150 players fits', async () => {
     const players = {};
     for (let i = 0; i < 150; i++) players[`p${i}`] = stats(`P${i}`, 1, 1, 1);

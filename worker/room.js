@@ -5,6 +5,8 @@ import { CLIENT_HEADER } from './clientkey.js';
 import { devRecorder, getDiscord } from './discord.js';
 import { GAMES, GAME_KEYS, gameByKey } from './games.js';
 import { shardOf } from './gatewaycore.js';
+import { globalDay, globalRows, newGlobalState, notePlayer } from './globalcredit.js';
+import { getGuildSettings } from './guilds.js';
 import {
   ALARM_RETRY_BASE_MS,
   ALARM_RETRY_MAX_MS,
@@ -23,6 +25,7 @@ import {
   RECONCILE_MS,
   RESYNC_MIN_MS,
 } from './limits.js';
+import { getPublicUserIds } from './profiles.js';
 import { parseClientMessage, snapshotMessage } from './protocol.js';
 import { createWindowLimiter } from './ratelimit.js';
 import { REACTIONS, blockFor, enqueue, newReactionQueue, retryLater, takeReady } from './reactions.js';
@@ -32,7 +35,7 @@ import {
   batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
 } from './scorebuffer.js';
 import { applyScoreBatch } from './scores.js';
-import { dropFromTally, recordGuess, topPlayers } from './tally.js';
+import { dropFromTally, isEmptyTally, recordGuess, topPlayers } from './tally.js';
 import { FINAL_STANDINGS, leaderboardText, roomSummaryMessages } from './texts.js';
 
 const HOST_NAME = '主持人';
@@ -48,7 +51,9 @@ const ROOM_GONE = 4004;
 const TOO_MANY = 4029;
 const POLICY = 1008;
 
-// Every stored part of an open room; summary exists only once it has ended.
+// The stored parts a chat message saves; summary exists only once the room has ended. An open room
+// also stores global (its leaderboard part), which is saved only when it changes (Ruling P-B1):
+// most messages do not change it, and storage writes are the first Free-plan limit to run out.
 const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores'];
 // Host actions after which the scores are written at once (design 10.1: switching games, finishing one).
 const SCORE_WRITE_ACTIONS = ['switch', 'finish'];
@@ -127,6 +132,7 @@ export class RoomDO extends DurableObject {
     this.reactions = record?.reactions ?? null;
     // Also kept by a half-ended room, which still has to write it.
     this.scores = record?.scores ?? newScoreBuffer();
+    this.global = record?.global ?? newGlobalState();
     this.summary = record?.summary ?? null;
     // An inflight batch at load time is a write a restart cut off; it goes out at the next alarm.
     if (this.scores.inflight !== null && this.scores.retryAt === null) this.scores.retryAt = Date.now();
@@ -257,12 +263,21 @@ export class RoomDO extends DurableObject {
   }
 
   async #writeScores(now) {
-    const batch = takeBatch(this.scores);
-    this.#save(['scores']);
+    let batch;
+    try {
+      batch = await this.#takeScoreBatch(now);
+    } catch (err) {
+      // Nothing was taken: the pending scores wait for the retry.
+      console.error('[room] reading the leaderboard settings or profiles failed', err.message);
+      batchFailed(this.scores, now);
+      this.#save(['scores']);
+      return err;
+    }
     if (batch === null) return null;
     const { code: roomCode, guildId } = this.meta;
     try {
-      await applyScoreBatch(this.env.DB, { roomCode, guildId, seq: batch.seq, games: batch.games, now });
+      // The batch is { seq, games, globalRows, day }; one stored before 3b has only seq and games.
+      await applyScoreBatch(this.env.DB, { ...batch, roomCode, guildId, now });
       batchApplied(this.scores);
       return null;
     } catch (err) {
@@ -272,6 +287,35 @@ export class RoomDO extends DurableObject {
     } finally {
       this.#save(['scores']);
     }
+  }
+
+  /**
+   * Take the next batch and store it. A new batch of an open room carries its part of the
+   * cross-server leaderboard, worked out from the tally after reading the server's switch and which
+   * players are public; a read that fails throws before anything is taken. The new credited is
+   * stored together with the batch, so after a crash the points are counted once or not yet.
+   */
+  async #takeScoreBatch(now) {
+    // An inflight batch is retried as it was taken. An ending room has no tally left.
+    if (!this.#isOpen() || this.scores.inflight !== null || isEmptyTally(this.scores.pending)) {
+      const batch = takeBatch(this.scores);
+      this.#save(['scores']);
+      return batch;
+    }
+    // The tally as it is now: what a guess during the reads adds goes with the next batch.
+    const tally = structuredClone(this.tally);
+    const userIds = Object.values(tally).flatMap((players) => Object.keys(players));
+    const { leaderboard } = await getGuildSettings(this.env.DB, this.meta.guildId);
+    const publicIds = await getPublicUserIds(this.env.DB, userIds);
+    const { rows, credited } = globalRows({ state: this.global, tally, eligible: leaderboard, publicIds });
+    const batch = takeBatch(this.scores, { globalRows: rows, day: globalDay(now) });
+    const parts = ['scores'];
+    if (credited !== this.global.credited) {
+      this.global.credited = credited;
+      parts.push('global');
+    }
+    this.#save(parts);
+    return batch;
   }
 
   // Before an ending room is closed: an inflight batch, then the pending scores, until nothing waits.
@@ -451,10 +495,11 @@ export class RoomDO extends DurableObject {
     this.announced = [];
     this.reactions = newReactionQueue(now);
     this.scores = newScoreBuffer();
+    this.global = newGlobalState();
     this.summary = null;
     this.visibleImages = new Set();
     this.room = this.#buildRoom(current);
-    this.#save(OPEN_PARTS);
+    this.#save([...OPEN_PARTS, 'global']);
     await this.#scheduleAlarm(now);
     return { hostSecret };
   }
@@ -475,15 +520,17 @@ export class RoomDO extends DurableObject {
 
     const game = this.room.current;
     const { guesses, statuses, completed } = await handleChat(this.room, { authorId, name, content });
+    let newPlayer = false;
     for (const { result } of guesses) {
       recordGuess(this.tally, result.game, authorId, name, result);
       recordPending(this.scores, result.game, authorId, name, result, now);
+      if (result.status === 'correct' && notePlayer(this.global, authorId)) newPlayer = true;
     }
     enqueue(this.reactions, statuses.map((status) => ({ channelId, messageId, status })));
     const announce = completed && !this.announced.includes(game);
     if (announce) this.announced.push(game);
     this.meta.lastActivityAt = now;
-    this.#save(OPEN_PARTS);
+    this.#save(newPlayer ? [...OPEN_PARTS, 'global'] : OPEN_PARTS);
 
     await this.#flushReactions(now);
     if (announce) {
@@ -532,8 +579,9 @@ export class RoomDO extends DurableObject {
   }
 
   /**
-   * Forget one player (/profile delete): their tally, their scores not in D1 yet and their user ID
-   * as the host. Like dropPendingScores it returns only after any write in progress has finished.
+   * Forget one player (/profile delete): their tally, their scores not in D1 yet (leaderboard rows
+   * included), their place in the leaderboard part and their user ID as the host. Like
+   * dropPendingScores it returns only after any write in progress has finished.
    * The live answers and the unlock list carry nicknames only and go when the room ends.
    */
   async forgetUser(userId) {
@@ -544,8 +592,10 @@ export class RoomDO extends DurableObject {
     if (!this.#isOpen() && !this.#isHalfEnded()) return;
     dropFromTally(this.tally, { userId });
     dropScores(this.scores, { userId });
+    this.global.players = this.global.players.filter((id) => id !== userId);
+    dropFromTally(this.global.credited, { userId }); // credited has the tally's shape
     if (this.meta.hostUserId === userId) this.meta.hostUserId = '';
-    this.#save(['meta', 'tally', 'scores']);
+    this.#save(['meta', 'tally', 'scores', 'global']);
   }
 
   /**
@@ -615,8 +665,8 @@ export class RoomDO extends DurableObject {
 
   // The end marker and summary are stored before anyone is told, and the room stops taking
   // answers, commands and viewers from here on. Only the scores stay until #finish has written
-  // them: the players' IDs in the tally and the host's user ID and secret hash go now, since an
-  // ending room takes no host commands.
+  // them: the players' IDs in the tally and the leaderboard part and the host's user ID and secret
+  // hash go now, since an ending room takes no host commands.
   async #announceEnd(reason) {
     const summary = this.#summary();
     const { hostUserId: _hostUserId, hostHash: _hostHash, ...kept } = this.meta;
@@ -628,6 +678,7 @@ export class RoomDO extends DurableObject {
     this.recent = [];
     this.announced = [];
     this.reactions = null;
+    this.global = newGlobalState();
     // undefined deletes a stored part.
     saveRoom(this.ctx.storage.kv, {
       meta: this.meta,
@@ -638,6 +689,7 @@ export class RoomDO extends DurableObject {
       recent: undefined,
       announced: undefined,
       reactions: undefined,
+      global: undefined,
     });
     this.#broadcast({ type: 'ended', summary });
     for (const ws of this.ctx.getWebSockets()) {

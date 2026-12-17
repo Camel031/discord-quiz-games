@@ -1,0 +1,101 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { globalDay, globalRows, newGlobalState, notePlayer } from '../../worker/globalcredit.js';
+
+const stats = (points, correct, attempts = correct, repeats = 0) => ({ name: 'n', points, correct, attempts, repeats });
+const everyone = new Set(['u1', 'u2', 'u3']);
+
+/** A state whose room has had every given player answer correctly. */
+function stateWith(...players) {
+  const state = newGlobalState();
+  for (const userId of players) notePlayer(state, userId);
+  return state;
+}
+
+test('globalDay uses Taipei midnight', () => {
+  assert.equal(globalDay(Date.UTC(2026, 11, 10, 15, 59)), '2026-12-10');
+  assert.equal(globalDay(Date.UTC(2026, 11, 10, 16, 0)), '2026-12-11');
+});
+
+test('a new state has no players and nothing credited', () => {
+  assert.deepEqual(newGlobalState(), { players: [], credited: {} });
+});
+
+test('notePlayer adds a player once', () => {
+  const state = newGlobalState();
+  assert.equal(notePlayer(state, 'u1'), true);
+  assert.equal(notePlayer(state, 'u1'), false);
+  assert.equal(notePlayer(state, 'u2'), true);
+  assert.deepEqual(state.players, ['u1', 'u2']);
+});
+
+test('fewer than three players give no rows', () => {
+  const state = stateWith('u1', 'u2');
+  const tally = { universities: { u1: stats(2, 2), u2: stats(1, 1) } };
+  const { rows, credited } = globalRows({ state, tally, eligible: true, publicIds: everyone });
+  assert.deepEqual(rows, []);
+  assert.equal(credited, state.credited);
+  assert.deepEqual(state, { players: ['u1', 'u2'], credited: {} });
+});
+
+test('the third player releases every earlier point once', () => {
+  const state = stateWith('u1', 'u2');
+  const tally = { universities: { u1: stats(2, 2), u2: stats(1, 1, 3, 1) } };
+  assert.deepEqual(globalRows({ state, tally, eligible: true, publicIds: everyone }).rows, []);
+
+  tally.universities.u3 = stats(1, 1);
+  notePlayer(state, 'u3');
+  const first = globalRows({ state, tally, eligible: true, publicIds: everyone });
+  assert.deepEqual(first.rows, [
+    { userId: 'u1', game: 'universities', points: 2, correct: 2 },
+    { userId: 'u2', game: 'universities', points: 1, correct: 1 },
+    { userId: 'u3', game: 'universities', points: 1, correct: 1 },
+  ]);
+  assert.deepEqual(first.credited, {
+    universities: { u1: { points: 2, correct: 2 }, u2: { points: 1, correct: 1 }, u3: { points: 1, correct: 1 } },
+  });
+  // The state is not changed; the room stores the new credited itself.
+  assert.deepEqual(state.credited, {});
+
+  state.credited = first.credited;
+  assert.deepEqual(globalRows({ state, tally, eligible: true, publicIds: everyone }).rows, []);
+});
+
+test('private players and closed servers are skipped and not credited later', () => {
+  const state = stateWith('u1', 'u2', 'u3');
+  const tally = { universities: { u1: stats(1, 1), u2: stats(2, 2), u3: stats(1, 1) } };
+  const privateU2 = globalRows({ state, tally, eligible: true, publicIds: new Set(['u1', 'u3']) });
+  assert.deepEqual(privateU2.rows.map((row) => row.userId), ['u1', 'u3']);
+  assert.deepEqual(privateU2.credited.universities.u2, { points: 2, correct: 2 });
+
+  // u2 goes public: the points from while they were private stay out.
+  state.credited = privateU2.credited;
+  assert.deepEqual(globalRows({ state, tally, eligible: true, publicIds: everyone }).rows, []);
+
+  // A server without the leaderboard adds nothing, and turning it on later does not add those points.
+  const closed = stateWith('u1', 'u2', 'u3');
+  const off = globalRows({ state: closed, tally, eligible: false, publicIds: everyone });
+  assert.deepEqual(off.rows, []);
+  assert.deepEqual(off.credited, privateU2.credited);
+  closed.credited = off.credited;
+  assert.deepEqual(globalRows({ state: closed, tally, eligible: true, publicIds: everyone }).rows, []);
+});
+
+test('a later call only adds the new points', () => {
+  const state = stateWith('u1', 'u2', 'u3');
+  const tally = { universities: { u1: stats(1, 1), u2: stats(1, 1), u3: stats(1, 1) } };
+  state.credited = globalRows({ state, tally, eligible: true, publicIds: everyone }).credited;
+
+  tally.universities.u1 = stats(3, 3, 5, 1);
+  tally.universities.u2.attempts += 1; // a wrong guess: no new points
+  tally.festivals = { u2: stats(2, 1) };
+  const { rows, credited } = globalRows({ state, tally, eligible: true, publicIds: everyone });
+  assert.deepEqual(rows, [
+    { userId: 'u1', game: 'universities', points: 2, correct: 2 },
+    { userId: 'u2', game: 'festivals', points: 2, correct: 1 },
+  ]);
+  assert.deepEqual(credited, {
+    universities: { u1: { points: 3, correct: 3 }, u2: { points: 1, correct: 1 }, u3: { points: 1, correct: 1 } },
+    festivals: { u2: { points: 2, correct: 1 } },
+  });
+});

@@ -57,6 +57,37 @@ test('takeBatch returns the same inflight until it is applied', () => {
   assert.equal(takeBatch(buffer), null);
 });
 
+test('takeBatch keeps extra fields with the inflight batch', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  const extra = { globalRows: [{ userId: 'u1', game: 'universities', points: 1, correct: 1 }], day: '2026-12-10' };
+  const batch = takeBatch(buffer, extra);
+  assert.deepEqual(batch, { seq: 1, games: { universities: { u1: stats('alice', 1, 1, 1) } }, ...extra });
+  assert.equal(buffer.inflight, batch);
+  assert.deepEqual(JSON.parse(JSON.stringify(buffer)), buffer);
+
+  // A retry sends the batch as it was taken; the extra fields of a later call are ignored.
+  const taken = structuredClone(batch);
+  recordPending(buffer, 'universities', 'u2', 'bob', correct, 1000);
+  assert.deepEqual(takeBatch(buffer, { globalRows: [], day: '2026-12-11' }), taken);
+  batchApplied(buffer);
+  assert.deepEqual(takeBatch(buffer, { globalRows: [], day: '2026-12-11' }), {
+    seq: 2, games: { universities: { u2: stats('bob', 1, 1, 1) } }, globalRows: [], day: '2026-12-11',
+  });
+});
+
+test('takeBatch with nothing to write clears a retry time', () => {
+  // A batch whose leaderboard reads failed is tried again later; if its scores are dropped
+  // meanwhile, nothing is left to retry and nothing stays due.
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  batchFailed(buffer, 1000);
+  dropScores(buffer, { userId: 'u1' });
+  assert.equal(takeBatch(buffer), null);
+  assert.equal(nextFlushAt(buffer), null);
+  assert.deepEqual(buffer, newScoreBuffer());
+});
+
 test('takeBatch with only empty games returns null and nothing stays due', () => {
   const buffer = { ...newScoreBuffer(), pending: { universities: {} }, dueAt: 5000 };
   assert.equal(takeBatch(buffer), null);
@@ -96,6 +127,26 @@ test('dropScores removes a game or a user from pending and inflight', () => {
   assert.deepEqual(buffer.pending, { universities: { u2: stats('bob', 1, 1, 1) } });
   assert.equal(buffer.dueAt, 11_000);
   assert.equal(takeBatch(buffer).seq, 2);
+});
+
+test('dropScores removes the same game or user from the leaderboard rows of the inflight batch', () => {
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+  recordPending(buffer, 'universities', 'u2', 'bob', correct, 0);
+  recordPending(buffer, 'festivals', 'u2', 'bob', correct, 0);
+  const row = (userId, game) => ({ userId, game, points: 1, correct: 1 });
+  takeBatch(buffer, {
+    globalRows: [row('u1', 'universities'), row('u2', 'universities'), row('u3', 'universities'), row('u2', 'festivals')],
+    day: '2026-12-10',
+  });
+
+  dropScores(buffer, { userId: 'u2' });
+  assert.deepEqual(buffer.inflight.globalRows, [row('u1', 'universities'), row('u3', 'universities')]);
+  dropScores(buffer, { game: 'festivals' });
+  assert.deepEqual(buffer.inflight.globalRows, [row('u1', 'universities'), row('u3', 'universities')]);
+  dropScores(buffer, { game: 'universities', userId: 'u3' });
+  assert.deepEqual(buffer.inflight.globalRows, [row('u1', 'universities')]);
+  assert.equal(buffer.inflight.day, '2026-12-10');
 });
 
 test('dropScores that empties the buffer leaves nothing due', () => {

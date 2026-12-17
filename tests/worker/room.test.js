@@ -3,10 +3,12 @@ import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from 'c
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
+import { setLeaderboard } from '../../worker/guilds.js';
 import {
   CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, HOST_MESSAGE_LIMIT, LIFETIME_MS, MAX_VIEWERS_PER_ROOM,
   PLAYER_MESSAGE_WINDOW_MS, REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
 } from '../../worker/limits.js';
+import { setProfile } from '../../worker/profiles.js';
 import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
 import { takeBatch } from '../../worker/scorebuffer.js';
@@ -901,12 +903,14 @@ describe('room scores in D1', () => {
       const state = () => runInDurableObject(stub, (instance, s) => ({
         tally: instance.tally,
         scores: instance.scores,
+        global: instance.global,
         host: instance.meta.hostUserId,
-        stored: ['meta', 'tally', 'scores'].map((key) => s.storage.kv.get(key)),
+        stored: ['meta', 'tally', 'scores', 'global'].map((key) => s.storage.kv.get(key)),
       }));
       const before = await state();
       expect(Object.keys(before.tally.universities).sort()).toEqual(['u1', 'u2']);
       expect(Object.keys(before.scores.pending.universities).sort()).toEqual(['u1', 'u2']);
+      expect(before.global.players).toEqual(['u1', 'u2']);
       for (const userId of [undefined, null, '', 42]) {
         const error = await stub.forgetUser(userId).then(() => null, (err) => err);
         expect(error?.message).toMatch(/user ID/);
@@ -940,6 +944,198 @@ describe('room scores in D1', () => {
     await evictDurableObject(stub);
     await flushNow(stub);
     expect(await universityTop(guildId)).toEqual([aliceRow]);
+  });
+});
+
+// Every room here ends in a finally: this file's D1 is close to MAX_ROOMS_TOTAL open rooms.
+describe('room scores on the cross-server leaderboard', () => {
+  /**
+   * An open room and three public players with IDs of its own (global_scores is kept per player,
+   * not per server). The server has the leaderboard on unless told otherwise.
+   */
+  async function leaderboardRoom(name, { leaderboard = true } = {}) {
+    const room = await openTestRoom(name);
+    const now = Date.now();
+    if (leaderboard) await setLeaderboard(env.DB, room.guildId, true, now);
+    const players = ['a', 'b', 'c'].map((p) => `${name}-${p}`);
+    for (const userId of players) await setProfile(env.DB, userId, { isPublic: true, displayName: userId }, now);
+    return { ...room, players };
+  }
+
+  /** Each player's points on the cross-server leaderboard, over every game and day; players without any are left out. */
+  async function globalPoints(userIds) {
+    const marks = userIds.map(() => '?').join(', ');
+    const { results } = await env.DB
+      .prepare(`SELECT user_id, SUM(points) AS points FROM global_scores WHERE user_id IN (${marks}) GROUP BY user_id`)
+      .bind(...userIds)
+      .all();
+    return Object.fromEntries(results.map((row) => [row.user_id, row.points]));
+  }
+
+  /** End the room with D1 working again, also when the test failed while its writes were failing. */
+  async function endRoom(stub, realEnv) {
+    if (realEnv !== null) {
+      await runInDurableObject(stub, (instance) => {
+        instance.env = realEnv;
+      });
+    }
+    await stub.end('host');
+  }
+
+  it('points before the room qualified count once it does', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('global-qualify');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await flushNow(stub);
+      expect(await universityTop(guildId)).toHaveLength(2);
+      expect(await globalPoints(players)).toEqual({});
+
+      await chat('m3', '師大', u3, 'carol');
+      await flushNow(stub);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+
+      // The next write (a wrong guess) counts the earlier points no second time.
+      await chat('m4', 'nope', u1, 'alice');
+      await flushNow(stub);
+      expect((await universityTop(guildId)).find((row) => row.userId === u1).attempts).toBe(2);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a retried batch adds global points once', async () => {
+    const { stub, code, guildId, chat, players } = await leaderboardRoom('global-retry');
+    const [u1, u2, u3] = players;
+    let realEnv = null;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      // The room takes the batch with its leaderboard part, but its write fails ...
+      realEnv = await failScoreWrites(stub);
+      await flushNow(stub);
+      const batch = await runInDurableObject(stub, (instance) => structuredClone(instance.scores.inflight));
+      expect(batch.globalRows.map((row) => row.userId).sort()).toEqual([...players].sort());
+      // ... and the same batch lands in D1 anyway; the room restarts before it hears back.
+      const { seq, games, globalRows, day } = batch;
+      expect(await applyScoreBatch(env.DB, { roomCode: code, guildId, seq, games, globalRows, day, now: Date.now() }))
+        .toBe('applied');
+      await evictDurableObject(stub);
+
+      await runInDurableObject(stub, (instance, state) => {
+        instance.scores.retryAt = Date.now() - 1000;
+        saveRoom(state.storage.kv, { scores: instance.scores });
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await runInDurableObject(stub, (instance) => instance.scores.inflight)).toBeNull();
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+
+      // The points of that batch stay counted after the restart.
+      await chat('m4', 'nope', u1, 'alice');
+      await flushNow(stub);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endRoom(stub, realEnv);
+    }
+  });
+
+  it('a server without the leaderboard adds nothing', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('global-off', { leaderboard: false });
+    try {
+      for (const [i, answer] of ['臺大', '清大', '師大'].entries()) await chat(`m${i}`, answer, players[i], `player ${i}`);
+      await flushNow(stub);
+      expect(await universityTop(guildId)).toHaveLength(3);
+      expect(await globalPoints(players)).toEqual({});
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('host guesses never count', async () => {
+    const { stub, hostSecret, chat, players } = await leaderboardRoom('global-host');
+    const [u1, u2, u3] = players;
+    // The room's opener is a public player too.
+    await setProfile(env.DB, 'host-1', { isPublic: true, displayName: 'host' }, Date.now());
+    try {
+      const host = await connect(stub);
+      await hello(host, 'host', hostSecret);
+      for (const [i, text] of ['政大', '成大', '交大'].entries()) {
+        send(host, { type: 'cmd', id: `c${i}`, action: 'guess', text });
+        expect((await nextMessage(host, (m) => m.type === 'result' && m.id === `c${i}`)).result).toMatchObject({ status: 'correct' });
+      }
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await flushNow(stub);
+      // The host's answers neither make a third player nor reach the board.
+      expect(await globalPoints(['host-1', ...players])).toEqual({});
+
+      await chat('m3', '師大', u3, 'carol');
+      await flushNow(stub);
+      expect(await globalPoints(['host-1', ...players])).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a message from a player already counted does not store the leaderboard part again', async () => {
+    const { stub, chat, players } = await leaderboardRoom('global-saves');
+    const [u1, u2] = players;
+    const stored = () => runInDurableObject(stub, (instance, state) => state.storage.kv.get('global'));
+    try {
+      expect(await stored()).toEqual({ players: [], credited: {} });
+      await chat('m1', '臺大', u1, 'alice');
+      expect(await stored()).toEqual({ players: [u1], credited: {} });
+
+      // A stand-in value shows whether a message writes the part again.
+      const standIn = { players: ['stand-in'], credited: {} };
+      await runInDurableObject(stub, (instance, state) => saveRoom(state.storage.kv, { global: standIn }));
+      await chat('m2', '清大', u1, 'alice');
+      await chat('m3', 'nope', u2, 'bob');
+      expect(await stored()).toEqual(standIn);
+
+      await chat('m4', '師大', u2, 'bob');
+      expect(await stored()).toEqual({ players: [u1, u2], credited: {} });
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('forgetting a player takes them out of the leaderboard part and its unsent rows', async () => {
+    const { stub, chat, players } = await leaderboardRoom('global-forget');
+    const [u1, u2, u3] = players;
+    let realEnv = null;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await flushNow(stub);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+
+      // A batch with new points of u1 and u2 fails and waits for its retry.
+      await chat('m4', '成大', u1, 'alice');
+      await chat('m5', '政大', u2, 'bob');
+      realEnv = await failScoreWrites(stub);
+      await flushNow(stub);
+      await stub.forgetUser(u2);
+      const room = await runInDurableObject(stub, (instance, state) => {
+        instance.env = realEnv;
+        instance.scores.retryAt = Date.now() - 1000;
+        saveRoom(state.storage.kv, { scores: instance.scores });
+        return { global: state.storage.kv.get('global'), rows: instance.scores.inflight.globalRows };
+      });
+      const one = { points: 1, correct: 1 };
+      expect(room.global).toEqual({ players: [u1, u3], credited: { universities: { [u1]: { points: 2, correct: 2 }, [u3]: one } } });
+      expect(room.rows).toEqual([{ userId: u1, game: 'universities', points: 1, correct: 1 }]);
+
+      // The retry adds u1's new point only; u2's row from before is D1's to delete (/profile delete).
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endRoom(stub, realEnv);
+    }
   });
 });
 

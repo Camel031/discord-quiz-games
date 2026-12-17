@@ -1,4 +1,9 @@
-/** Per-server score totals in D1 (tables in migrations/0002_scores.sql). */
+import { GLOBAL_DAILY_CAP_PER_GAME } from './limits.js';
+
+/**
+ * Per-server score totals in D1 (tables in migrations/0002_scores.sql), and the cross-server
+ * leaderboard's points per player, game and day (global_scores, migrations/0005_lobby_leaderboard.sql).
+ */
 
 const UPSERT = `INSERT INTO scores (guild_id, game, user_id, name, points, correct, attempts, repeats, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -8,6 +13,14 @@ ON CONFLICT (guild_id, game, user_id) DO UPDATE SET
   correct = correct + excluded.correct,
   attempts = attempts + excluded.attempts,
   repeats = repeats + excluded.repeats,
+  updated_at = excluded.updated_at`;
+
+// Both MINs keep a player's points of one game and day at GLOBAL_DAILY_CAP_PER_GAME.
+const GLOBAL_UPSERT = `INSERT INTO global_scores (user_id, game, day, points, correct, updated_at)
+VALUES (?, ?, ?, MIN(?, ?), ?, ?)
+ON CONFLICT (user_id, game, day) DO UPDATE SET
+  points = MIN(?, points + excluded.points),
+  correct = correct + excluded.correct,
   updated_at = excluded.updated_at`;
 
 const ROW_COLUMNS = 'user_id, name, points, correct, attempts, repeats';
@@ -22,11 +35,12 @@ const toRow = (r) => ({
 });
 
 /**
- * Add one flush of a room's tally ({ <game>: { <userId>: stats } }) to the stored totals.
- * The flush marker and every score row go in one batch (one transaction), so a flush
- * lands entirely or not at all. Returns 'duplicate' when this (roomCode, seq) was already applied.
+ * Add one flush of a room's tally ({ <game>: { <userId>: stats } }) to the stored totals, and its
+ * globalRows ([{ userId, game, points, correct }]) to the leaderboard's day.
+ * The flush marker and every row go in one batch (one transaction), so a flush lands entirely or
+ * not at all. Returns 'duplicate' when this (roomCode, seq) was already applied.
  */
-export async function applyScoreBatch(db, { roomCode, guildId, seq, games, now }) {
+export async function applyScoreBatch(db, { roomCode, guildId, seq, games, globalRows = [], day = null, now }) {
   const upserts = [];
   for (const [game, players] of Object.entries(games)) {
     for (const [userId, s] of Object.entries(players)) {
@@ -34,6 +48,10 @@ export async function applyScoreBatch(db, { roomCode, guildId, seq, games, now }
         db.prepare(UPSERT).bind(guildId, game, userId, s.name, s.points, s.correct, s.attempts, s.repeats, now),
       );
     }
+  }
+  for (const { userId, game, points, correct } of globalRows) {
+    const cap = GLOBAL_DAILY_CAP_PER_GAME;
+    upserts.push(db.prepare(GLOBAL_UPSERT).bind(userId, game, day, cap, points, correct, now, cap));
   }
   if (upserts.length === 0) return 'applied';
   const marker = db
