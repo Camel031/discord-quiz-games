@@ -356,7 +356,7 @@ $connections | Format-Table -AutoSize
 
 這段 snippet 在 2026-12-14 用照第二階段 checklist 描述的格式產生的假資料（UTF-8 與 UTF-16 兩種存檔）跑過，每種列都有列出。加上 `guild-delete`、`refused-<code>` 與每條連線的表之後，2026-12-17 在 Windows PowerShell 5.1 用另外做的假資料（同樣是 UTF-8 與 UTF-16 兩種存檔，每種列都有）再跑過一次。真實存檔的欄位（例如 `outcome`、`eventTimestamp`）依 wrangler 原始碼的 tail 格式寫，第一次使用時先拿真實檔案對一次。整理完當晚的數字就刪除存檔（理由見第 1 項第 8 步）。
 
-| 日期 | 伺服器數 | 房間數 | 最多同時觀眾 | 斷線與 Resume 失敗 | reconcile、identify-cap、cleanup | 429、403、4029 | D1 錯誤 | 花費或 Free 上限 | 玩家回報 |
+| 日期 | 伺服器數 | 房間數 | 最多同時觀眾 | 斷線與 Resume 失敗 | reconcile、identify-cap、cleanup、guild-delete | 429、403、4029 | D1 錯誤 | 花費或 Free 上限 | 玩家回報 |
 |---|---|---|---|---|---|---|---|---|---|
 | | | | | | | | | | |
 
