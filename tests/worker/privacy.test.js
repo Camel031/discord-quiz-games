@@ -94,7 +94,12 @@ function withFailingRoom(guildId, channelId, method) {
     const fail = async () => {
       throw new Error('room is unreachable');
     };
-    return { info: () => stub.info(), end: (reason) => stub.end(reason), [method]: fail };
+    return {
+      info: () => stub.info(),
+      end: (reason) => stub.end(reason),
+      dropPendingScores: (game) => stub.dropPendingScores(game),
+      [method]: fail,
+    };
   };
   return { ...env, ROOM: { getByName } };
 }
@@ -155,6 +160,42 @@ describe('/profile delete', () => {
     expect(discord.calls.map((c) => c.args[1].content)).toEqual([NOT_DELETED]);
   });
 
+  it('forgetting a player everywhere needs a user ID', async () => {
+    const [guildId, player, other] = [newId(), newId(), newId()];
+    await seedScores(guildId, { [player]: stat('alice', 1), [other]: stat('bob', 1) });
+    const { stub, chat } = await openTestRoom(guildId, newId(), player);
+    await chat('m1', '臺大', player, 'alice');
+    await chat('m2', '政大', other, 'bob');
+    for (const userId of [undefined, '']) {
+      const error = await forgetUserEverywhere(env, userId).then(() => null, (err) => err);
+      expect(error?.message).toMatch(/user ID/);
+    }
+    const room = await runInDurableObject(stub, (instance) => ({
+      host: instance.meta.hostUserId,
+      players: Object.keys(instance.tally.universities).sort(),
+    }));
+    expect(room).toEqual({ host: player, players: [player, other].sort() });
+    expect(await userRows(player)).toHaveLength(1);
+    expect(await userRows(other)).toHaveLength(1);
+  });
+
+  it('a profile delete without a user ID says it failed and deletes nothing', async () => {
+    const discord = createRecorder();
+    const queries = [];
+    const DB = {
+      prepare: (sql) => {
+        queries.push(sql);
+        return env.DB.prepare(sql);
+      },
+      batch: (statements) => env.DB.batch(statements),
+    };
+    for (const interaction of [{ token: 't' }, { token: 't', member: { user: {} } }, { token: 't', user: { id: '' } }]) {
+      await profileCommand({ env: { ...env, DB }, discord, interaction });
+    }
+    expect(discord.calls.map((c) => c.args[1].content)).toEqual([NOT_DELETED, NOT_DELETED, NOT_DELETED]);
+    expect(queries).toEqual([]);
+  });
+
   it('a score write in progress does not bring the deleted scores back', async () => {
     const [guildId, player, other] = [newId(), newId(), newId()];
     const { stub, chat } = await openTestRoom(guildId, newId());
@@ -207,6 +248,24 @@ describe('/profile delete', () => {
     expect(await storedHost(broken)).toBe('');
   });
 
+  it('a host who deleted their data no longer hosts their room as its opener', async () => {
+    const [guildId, channelId, player] = [newId(), newId(), newId()];
+    const { stub } = await openTestRoom(guildId, channelId, player);
+    // No permission bits and no host role: only being the room's opener gives the right.
+    const switchTo = (game) =>
+      interact(command('game', { guildId, channelId, userId: player, permissions: '0', options: [{ name: 'game', type: 3, value: game }] }));
+    await switchTo('livehouses');
+    expect(edits()).toHaveLength(1);
+    expect(edits()[0]).toMatch(/^Switched to /);
+
+    await interact(command('profile', { guildId, channelId, userId: player, options: PROFILE_DELETE }));
+    devRecorder.clear();
+    await switchTo('universities');
+    expect(edits()).toEqual(['You need the Manage Channels permission or the host role to host here.']);
+    expect((await stub.info()).current).toBe('livehouses');
+    await stub.end('host');
+  });
+
   it('only the delete subcommand deletes', async () => {
     const [guildId, player] = [newId(), newId()];
     await seedScores(guildId, { [player]: stat('alice', 1) });
@@ -247,6 +306,18 @@ describe('server removal', () => {
     expect(await countIn('scores', guildB)).toBe(1);
     expect(await countIn('guild_settings', guildB)).toBe(1);
     expect(await untouched.stub.info()).toMatchObject({ open: true, code: untouched.code });
+  });
+
+  it('a room of a removed server whose end fails writes no scores back when it ends later', async () => {
+    const guildId = newId();
+    const { stub, chat, channelId } = await openTestRoom(guildId, newId());
+    expect((await chat('m1', '臺大', newId(), 'carol')).statuses).toEqual(['correct']);
+    expect(await removeGuild(withFailingRoom(guildId, channelId, 'end'), guildId)).toEqual({ erased: 0, remaining: 1 });
+    expect(await countIn('scores', guildId)).toBe(0);
+    // The room's own retry, or the next removal, finishes the end.
+    await stub.end('removed');
+    expect(await countIn('scores', guildId)).toBe(0);
+    expect(await removeGuild(env, guildId)).toEqual({ erased: 1, remaining: 0 });
   });
 
   it('a guild with many ended rooms is erased over several runs', async () => {

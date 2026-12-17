@@ -29,6 +29,8 @@ const errorText = (err) => err?.message ?? err;
  * scores back. Every room is tried; if any failed, the error at the end says how many.
  */
 export async function forgetUserEverywhere(env, userId) {
+  // Before anything is touched: in a room a missing ID would mean every player.
+  if (typeof userId !== 'string' || userId.length === 0) throw new Error('forgetting a player needs a user ID');
   const rooms = await listAllOpenRooms(env.DB);
   const results = await Promise.allSettled(
     rooms.map((room) => roomStub(env, room.guildId, room.channelId).forgetUser(userId)),
@@ -44,13 +46,19 @@ export async function forgetUserEverywhere(env, userId) {
   if (failures > 0) throw new Error(`${failures} of ${rooms.length} rooms could not forget the player`);
 }
 
-// End an open room of a removed server. A D1 row with no room behind it (an open that failed
-// halfway) is only closed, so it can be erased like any ended room.
+// End an open room of a removed server. Its unwritten scores are dropped first: they would be
+// deleted anyway, and an end that fails here must not write them back when it is retried. A D1
+// row with no room behind it (an open that failed halfway) is only closed, so it can be erased
+// like any ended room.
 async function endRemovedRoom(env, room) {
   const stub = roomStub(env, room.guildId, room.channelId);
   const info = await stub.info();
-  if (info.code === room.code && (info.open || info.ending)) await stub.end('removed');
-  else await closeRoom(env.DB, room.code, Date.now());
+  if (info.code === room.code && (info.open || info.ending)) {
+    await stub.dropPendingScores(null);
+    await stub.end('removed');
+  } else {
+    await closeRoom(env.DB, room.code, Date.now());
+  }
 }
 
 /**

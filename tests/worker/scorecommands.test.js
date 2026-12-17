@@ -1,10 +1,11 @@
 import { env } from 'cloudflare:workers';
 import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { devRecorder } from '../../worker/discord.js';
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRecorder, devRecorder } from '../../worker/discord.js';
 import { RANK_SIZE } from '../../worker/limits.js';
 import { openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
+import { resetCommand } from '../../worker/scorecommands.js';
 import { applyScoreBatch, topAllScores, topRepeatScores, topScores } from '../../worker/scores.js';
 import { allGamesLeaderboardText, leaderboardFromRows } from '../../worker/texts.js';
 import { applySchema } from './helpers.js';
@@ -119,6 +120,34 @@ describe('/reset', () => {
     await seed(guildId, { universities: { u1: stat('alice', 3) }, festivals: { u1: stat('alice', 1) } });
     await interact(command('reset', { guildId, channelId: 'c-reset', permissions: '8', options: gameOption('all') }));
     expect(edits()).toEqual(['Scores for every game have been reset.']);
+    expect(await allRows(guildId)).toEqual([]);
+  });
+
+  it('a reset that cannot reach a room says so and still clears D1', async () => {
+    const guildId = 'g-reset-partial';
+    await seed(guildId, { universities: { u1: stat('alice', 3) } });
+    await openRoom(env.DB, { guildId, channelId: 'c-reset-partial', hostUserId: 'host', now: Date.now() });
+    const ROOM = {
+      getByName: () => ({
+        dropPendingScores: async () => {
+          throw new Error('room is unreachable');
+        },
+      }),
+    };
+    const discord = createRecorder();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const interaction = { guild_id: guildId, token: 't', data: { name: 'reset', options: gameOption('all') } };
+      await resetCommand({ env: { ...env, ROOM }, discord, interaction });
+      expect(errors.mock.calls.map((args) => args.join(' '))).toEqual([
+        "reset could not clear a room's pending scores: room is unreachable",
+      ]);
+    } finally {
+      errors.mockRestore();
+    }
+    expect(discord.calls.map((c) => c.args[1].content)).toEqual([
+      'Scores for every game have been reset. A running room may still add a few points from before the reset.',
+    ]);
     expect(await allRows(guildId)).toEqual([]);
   });
 

@@ -845,6 +845,84 @@ describe('room scores in D1', () => {
     expect(await universityTop(guildId)).toEqual([aliceRow]);
   });
 
+  // This file's D1 is close to MAX_ROOMS_TOTAL open rooms, so these end their room even when they fail.
+  it('dropping pending scores waits for a score write in progress', async () => {
+    const { stub, guildId, chat } = await openTestRoom('drop-waits');
+    try {
+      await chat('m1', '臺大');
+      // Switching games sends the score to D1; the batch waits at a gate on the way.
+      let openGate;
+      await runInDurableObject(stub, (instance) => {
+        const gate = new Promise((resolve) => {
+          openGate = resolve;
+        });
+        const realEnv = instance.env;
+        const db = {
+          prepare: (sql) => realEnv.DB.prepare(sql),
+          batch: async (statements) => {
+            await gate;
+            return realEnv.DB.batch(statements);
+          },
+        };
+        instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+        instance.hostCommand({ action: 'switch', game: 'livehouses' });
+      });
+      let dropped = false;
+      const dropping = stub.dropPendingScores(null).then(() => {
+        dropped = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(dropped).toBe(false);
+      await runInDurableObject(stub, () => openGate());
+      await dropping;
+      // The batch sent before the drop has landed, so a caller deleting D1 rows now removes it too.
+      expect(await universityTop(guildId)).toEqual([aliceRow]);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('forgetting a player needs a user ID and changes nothing without one', async () => {
+    const { stub, chat } = await openTestRoom('forget-no-id');
+    try {
+      await chat('m1', '臺大', 'u1', 'alice');
+      await chat('m2', '政大', 'u2', 'bob');
+      const state = () => runInDurableObject(stub, (instance, s) => ({
+        tally: instance.tally,
+        scores: instance.scores,
+        host: instance.meta.hostUserId,
+        stored: ['meta', 'tally', 'scores'].map((key) => s.storage.kv.get(key)),
+      }));
+      const before = await state();
+      expect(Object.keys(before.tally.universities).sort()).toEqual(['u1', 'u2']);
+      expect(Object.keys(before.scores.pending.universities).sort()).toEqual(['u1', 'u2']);
+      for (const userId of [undefined, null, '', 42]) {
+        const error = await stub.forgetUser(userId).then(() => null, (err) => err);
+        expect(error?.message).toMatch(/user ID/);
+      }
+      expect(await state()).toEqual(before);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('dropping pending scores takes only null or a known game', async () => {
+    const { stub, chat } = await openTestRoom('drop-bad-game');
+    try {
+      await chat('m1', '臺大', 'u1', 'alice');
+      await chat('m2', '政大', 'u2', 'bob');
+      const scores = () => runInDurableObject(stub, (instance, s) => [instance.scores, s.storage.kv.get('scores')]);
+      const before = await scores();
+      for (const game of [undefined, '', 'nope']) {
+        const error = await stub.dropPendingScores(game).then(() => null, (err) => err);
+        expect(error?.message).toMatch(/unknown game/);
+      }
+      expect(await scores()).toEqual(before);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
   it('scores survive eviction', async () => {
     const { stub, guildId, chat } = await openTestRoom('score-eviction');
     await chat('m1', '臺大');

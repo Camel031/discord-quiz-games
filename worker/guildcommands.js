@@ -49,6 +49,11 @@ export async function settingsCommand({ env, interaction, memberBits }) {
  */
 export async function profileCommand({ env, discord, interaction }) {
   const userId = interaction.member?.user?.id ?? interaction.user?.id;
+  if (typeof userId !== 'string' || userId.length === 0) {
+    console.error('profile delete failed: the interaction has no user ID');
+    await discord.editOriginal(interaction.token, { content: PROFILE_NOT_DELETED });
+    return;
+  }
   let content = PROFILE_DELETED;
   try {
     await forgetUserEverywhere(env, userId);

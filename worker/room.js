@@ -469,6 +469,8 @@ export class RoomDO extends DurableObject {
    * has finished: a caller that deletes D1 rows afterwards also removes what that write added.
    */
   async dropPendingScores(game) {
+    // Checked first: undefined or a misspelled key must never mean every game, as null does.
+    if (game !== null && !gameByKey(game)) throw new Error(`unknown game: ${game}`);
     if (!this.#isOpen() && !this.#isHalfEnded()) return;
     // A write's failure is already logged and retried by its own caller; here it only has to be over.
     while (this.scoreWrite !== null) await this.scoreWrite;
@@ -482,6 +484,8 @@ export class RoomDO extends DurableObject {
    * The live answers and the unlock list carry nicknames only and go when the room ends.
    */
   async forgetUser(userId) {
+    // Checked first: a missing ID would reach dropFromTally and dropScores as "every player".
+    if (typeof userId !== 'string' || userId.length === 0) throw new Error('forgetUser needs a user ID');
     while (this.scoreWrite !== null) await this.scoreWrite;
     // Checked after the wait: the room may have ended meanwhile, and an ended room keeps neither.
     if (!this.#isOpen() && !this.#isHalfEnded()) return;
