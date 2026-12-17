@@ -58,14 +58,14 @@ Free 方案下，Gateway 連著的時候一直留在記憶體，連滿 24 小時
    ```
 
    預期沒有任何紀錄。有 CNAME 時先停下來，決定要刪掉那筆紀錄還是換一個子網域；有其他類型的紀錄，也先記下來再決定。
-3. 第二階段 checklist 第二部分的「1. 登入與資料庫」與「2. Secret」還沒做的話，先照那份做到 secret 都設好（`npx wrangler d1 create quiz-rooms` 之後要把 `database_id` 填進 `wrangler.jsonc`）。那份的 `migrations apply` 會一次套用 0001 到 0003。
+3. 第二階段 checklist 第二部分的「1. 登入與資料庫」與「2. Secret」還沒做的話，先照那份做到 secret 都設好（`npx wrangler d1 create quiz-rooms` 之後要把 `database_id` 填進 `wrangler.jsonc`）。那份的 `migrations apply` 會一次套用 0001 到 0004。
 4. 套用 migration：
 
    ```powershell
    npx wrangler d1 migrations apply quiz-rooms --remote
    ```
 
-   wrangler 會先列出要套用的 migration，再問是否繼續（2026-12-14 在本機套用時是這樣）。第二階段已經套用過 0001 時，清單是 0002、0003；資料庫是新建的，清單是 0001 到 0003；上一步已經全部套用過時，這次不會套用任何檔案。確認清單再回答 yes。
+   wrangler 會先列出要套用的 migration，再問是否繼續（2026-12-14 在本機套用時是這樣）。第二階段已經套用過 0001 時，清單是 0002 到 0004；資料庫是新建的，清單是 0001 到 0004；上一步已經全部套用過時，這次不會套用任何檔案。確認清單再回答 yes。
 5. 部署。先跑 `--dry-run` 確認設定沒有錯誤（不會上傳），再正式部署。第一次部署會建立 Custom Domain、它的 DNS 紀錄與憑證：
 
    ```powershell

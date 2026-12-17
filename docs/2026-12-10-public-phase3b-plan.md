@@ -67,12 +67,12 @@ export const LOBBY_CACHE_MS = 15_000;                // Task 4
 ### Task 1：總榜與大廳的設定
 
 Files:
-- Create: `migrations/0004_lobby_leaderboard.sql`、`worker/profiles.js`、`worker/lobby.js`、`tests/worker/profiles.test.js`
+- Create: `migrations/0005_lobby_leaderboard.sql`、`worker/profiles.js`、`worker/lobby.js`、`tests/worker/profiles.test.js`
 - Modify: `worker/guilds.js`、`worker/guildcommands.js`、`worker/commands.js`、`worker/privacy.js`、`worker/interactions.js`、`worker/room.js`、`tests/worker/guilds.test.js`、`tests/worker/privacy.test.js`
 
 Interfaces:
 - Consumes: 3a 的 `getGuildSettings`、`settingsCommand`、`profileCommand`、`forgetUserEverywhere`、`removeGuild`、`discord.getGuild`。
-- Produces: `migrations/0004_lobby_leaderboard.sql`：
+- Produces: `migrations/0005_lobby_leaderboard.sql`：
 
 ```sql
 ALTER TABLE guild_settings ADD COLUMN lobby INTEGER NOT NULL DEFAULT 0;
@@ -124,7 +124,7 @@ CREATE INDEX lobby_rooms_guild ON lobby_rooms (guild_id);
 - [ ] Step 2：跑 `npx vitest run`，預期 FAIL。
 - [ ] Step 3：實作。
 - [ ] Step 4：再跑，全部 PASS；`node --test`、pytest 全過。
-- [ ] Step 5：Commit：`git add migrations/0004_lobby_leaderboard.sql worker tests/worker`，message `Add the lobby, leaderboard and profile settings`。
+- [ ] Step 5：Commit：`git add migrations/0005_lobby_leaderboard.sql worker tests/worker`，message `Add the lobby, leaderboard and profile settings`。
 
 ### Task 2：總榜計分
 
@@ -254,7 +254,7 @@ Interfaces:
 
 擁有者在場（Q1、Q9）：
 - [ ] Step 5：把兩頁的新段落交給擁有者確認，並請擁有者決定是否在上線前加英文版（擁有者決定 Q1：上線前決定）。照確認的文字修改、拿掉「草稿，尚未生效」，`pages are no longer drafts` 測試照舊通過，commit：message `Publish the lobby and leaderboard policy sections`。要英文版時，上線前另加一個 task 起草英文頁（同樣的段落 id，擁有者確認後才公開），Step 7 順延到英文頁完成。
-- [ ] Step 6：先在測試環境部署 3b（`npx wrangler d1 migrations apply quiz-rooms --remote` 套用 0004、`npx wrangler deploy`），在封測伺服器試 `/settings lobby`、`/settings leaderboard`、`/profile public`、`/rank global`、`/lobby/`、`/leaderboard/`，結果寫進 checklist。
+- [ ] Step 6：先在測試環境部署 3b（`npx wrangler d1 migrations apply quiz-rooms --remote` 套用 0005、`npx wrangler deploy`），在封測伺服器試 `/settings lobby`、`/settings leaderboard`、`/profile public`、`/rank global`、`/lobby/`、`/leaderboard/`，結果寫進 checklist。
 - [ ] Step 7：確認 3a 的封測已通過（擁有者決定 Q9：3b 做完才上線），並問擁有者是否現在上線；同意後陪擁有者照開放邀請 checklist 操作，第 5 項填好的 `ACCESS_AUD` 與結果一起 commit。
 
 ---
