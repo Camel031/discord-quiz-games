@@ -32,7 +32,13 @@ test('buildRegisterRequest targets the guild commands endpoint with a bulk PUT',
   assert.equal(init.headers.Authorization, 'Bot tok');
   assert.equal(init.headers['User-Agent'], USER_AGENT);
   assert.equal(init.headers['Content-Type'], 'application/json');
-  assert.deepEqual(JSON.parse(init.body), COMMANDS);
+  // integration_types and contexts apply to global commands only, so a guild gets the rest.
+  const sent = JSON.parse(init.body);
+  assert.deepEqual(sent, COMMANDS.map(({ integration_types: _types, contexts: _contexts, ...rest }) => rest));
+  for (const command of sent) {
+    assert.equal('integration_types' in command, false, `${command.name} integration_types`);
+    assert.equal('contexts' in command, false, `${command.name} contexts`);
+  }
 });
 
 test('global registration has no guild in the url', () => {

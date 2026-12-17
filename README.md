@@ -384,7 +384,7 @@ node --test "tests/js/*.test.js"  # 純 JS 測試
 npx wrangler dev --infer-origin-from-routes=false  # 本機起 Worker，預設 http://127.0.0.1:8787
 ```
 
-也可以用 `npm run test:worker`。`npm run dev` 沒有加 `--infer-origin-from-routes=false`，試玩房間時請用上面的完整指令。
+也可以用 `npm run test:worker` 與 `npm run dev`；`npm run dev` 已經加上 `--infer-origin-from-routes=false`，和上面第三行相同。`package.json` 的 `engines` 寫 Node 22 以上（測試用到 `globSync`）。
 
 `--infer-origin-from-routes=false` 的原因：`wrangler.jsonc` 設了測試網域的 `routes`（Custom Domain，見「部署測試環境」）之後，`wrangler dev` 預設會把 Worker 看到的網址換成 `http://game-beta.camel0311.dev`，房間的觀眾與主持人網址就會指向測試網域，而不是本機。加上這個參數，Worker 看到的仍是本機的網址（經過 cloudflared 時是 tunnel 的網址）。本機的 `wrangler dev` 一律要加。
 
@@ -524,7 +524,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - `--global`：註冊成全域指令，每個有 bot 的伺服器都有，不需要 `DISCORD_GUILD_ID`。Discord 的文件沒寫全域指令多久會傳到所有伺服器，註冊後在伺服器裡實際確認。
 - `--clear-guild`：對 `DISCORD_GUILD_ID` 送空的清單，清掉測試伺服器自己的指令。同時有全域與 guild 指令時，選單裡每個指令會出現兩份，所以改成全域之後要清掉。
 
-每個指令都設了 `integration_types: [0]`（只能安裝到伺服器）。`contexts` 是 `[0]`（只在伺服器裡），`/help` 與 `/profile` 是 `[0, 1]`（也能在與 bot 的私訊裡用）。這兩個欄位只對全域指令有作用。成功時只印出指令名稱，`--clear-guild` 印 `Guild commands cleared`；失敗時印 HTTP status 與 Discord 回應的開頭；參數打錯時印出用法並以 1 結束，不送出任何請求。都不印 token。
+每個指令都設了 `integration_types: [0]`（只能安裝到伺服器）。`contexts` 是 `[0]`（只在伺服器裡），`/help` 與 `/profile` 是 `[0, 1]`（也能在與 bot 的私訊裡用）。Discord 的文件寫這兩個欄位只適用於全域指令，所以註冊在測試伺服器時會拿掉這兩個欄位，只有 `--global` 會送出。成功時只印出指令名稱，`--clear-guild` 印 `Guild commands cleared`；失敗時印 HTTP status 與 Discord 回應的開頭；參數打錯時印出用法並以 1 結束，不送出任何請求。都不印 token。
 
 ## 部署測試環境
 

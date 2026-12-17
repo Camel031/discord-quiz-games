@@ -39,8 +39,13 @@ export function parseDevVars(text) {
 }
 
 // A bulk overwrite: the commands of guildId, or the application's global commands when guildId is null.
+// Discord documents integration_types and contexts for global commands only (and no BOT_DM
+// context for guild commands), so a guild gets the commands without them.
+const forGuild = ({ integration_types: _types, contexts: _contexts, ...command }) => command;
+
 export function buildRegisterRequest({ appId, guildId, token, commands }) {
   const scope = guildId === null ? '' : `/guilds/${guildId}`;
+  const body = guildId === null ? commands : commands.map(forGuild);
   return {
     url: `${API_BASE}/applications/${appId}${scope}/commands`,
     init: {
@@ -50,7 +55,7 @@ export function buildRegisterRequest({ appId, guildId, token, commands }) {
         'User-Agent': USER_AGENT,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify(commands),
+      body: JSON.stringify(body),
     },
   };
 }
