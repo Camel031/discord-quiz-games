@@ -3,7 +3,7 @@ import { isStartBlocked, isUserBlocked } from './blocklist.js';
 import { getDiscord } from './discord.js';
 import { GAMES, gameByKey } from './games.js';
 import { canHost, getGuildSettings } from './guilds.js';
-import { profileCommand, settingsCommand } from './guildcommands.js';
+import { profileCommand, profileVisibilityCommand, settingsCommand } from './guildcommands.js';
 import { ORPHAN_GRACE_MS } from './limits.js';
 import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
 import { NEED_MANAGE_SERVER, canReset, rankCommand, resetCommand } from './scorecommands.js';
@@ -51,6 +51,10 @@ function helpText() {
     '/reset <game|all>: reset the scores of this server (Manage Server)',
     '/settings show: show the settings of this server (Manage Server)',
     '/settings host-role [role]: set or clear the role that may host (Manage Server)',
+    '/settings lobby <enabled>: list the rooms of this server in the public lobby (Manage Server)',
+    '/settings leaderboard <enabled>: count the scores of this server toward the cross-server leaderboard (Manage Server)',
+    '/profile public: show your name on the cross-server leaderboard',
+    '/profile private: hide your name from the cross-server leaderboard',
     '/profile delete: delete your quiz scores in every server',
     '/help: show this message',
     "/start, /end, /game and /host need Manage Channels or the host role; the room's opener can also use /end, /game and /host",
@@ -209,6 +213,12 @@ export async function handleInteraction(request, env, ctx) {
     const discord = getDiscord(env);
     runAfterReply(ctx, discord, interaction, profileCommand({ env, discord, interaction }));
     return deferred();
+  }
+  if (name === 'profile') {
+    const visibility = interaction.data.options?.find((o) => o.name === 'public' || o.name === 'private');
+    if (visibility) {
+      return profileVisibilityCommand({ env, interaction, isPublic: visibility.name === 'public' });
+    }
   }
   if (!interaction.guild_id) return reply(NEED_SERVER);
 

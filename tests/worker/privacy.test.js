@@ -11,6 +11,7 @@ import { createRecorder, devRecorder } from '../../worker/discord.js';
 import { shardOf } from '../../worker/gatewaycore.js';
 import { profileCommand } from '../../worker/guildcommands.js';
 import { setHostRole } from '../../worker/guilds.js';
+import { getPublicUserIds, setProfile } from '../../worker/profiles.js';
 import worker from '../../worker/index.js';
 import { CLEANUP_GUILDS_PER_RUN } from '../../worker/limits.js';
 import { cleanupGuilds, forgetUserEverywhere, removeGuild } from '../../worker/privacy.js';
@@ -286,7 +287,7 @@ describe('/profile delete', () => {
   it('only the delete subcommand deletes', async () => {
     const [guildId, player] = [newId(), newId()];
     await seedScores(guildId, { [player]: stat('alice', 1) });
-    for (const options of [undefined, [{ type: 1, name: 'public' }]]) {
+    for (const options of [undefined, [{ type: 1, name: 'export' }]]) {
       const res = await interact(command('profile', { guildId, channelId: 'c-profile', userId: player, options }));
       expect((await res.json()).data.content).toBe('Unknown command.');
     }
@@ -295,7 +296,60 @@ describe('/profile delete', () => {
 
   it('help lists profile delete', async () => {
     const res = await interact(directMessage('help'));
-    expect((await res.json()).data.content).toContain('/profile delete');
+    const text = (await res.json()).data.content;
+    for (const line of ['/profile delete', '/profile public', '/profile private', '/settings lobby', '/settings leaderboard']) {
+      expect(text).toContain(line);
+    }
+  });
+
+  it('profile public uses the global name', async () => {
+    const player = newId();
+    const asUser = (user, userId = player) => ({ ...command('profile', { userId, options: [{ type: 1, name: 'public' }] }), member: { permissions: '0', user: { id: userId, ...user } } });
+    let json = await (await interact(asUser({ global_name: 'Alice Wonder', username: 'alice01' }))).json();
+    expect(json).toMatchObject({
+      type: 4,
+      data: {
+        flags: 64,
+        content: 'You will appear on the cross-server leaderboard as Alice Wonder. Use /profile private to hide your name.',
+      },
+    });
+    expect(await getPublicUserIds(env.DB, [player])).toEqual(new Set([player]));
+    expect((await env.DB.prepare('SELECT display_name FROM profiles WHERE user_id = ?').bind(player).first()).display_name).toBe('Alice Wonder');
+
+    // With no global name, the username is used; a direct message carries user instead of member.
+    const other = newId();
+    const dm = directMessage('profile', { userId: other, options: [{ type: 1, name: 'public' }] });
+    dm.user.username = 'bob02';
+    json = await (await interact(dm)).json();
+    expect(json.data.content).toContain('as bob02.');
+    expect(await getPublicUserIds(env.DB, [other])).toEqual(new Set([other]));
+
+    json = await (await interact(directMessage('profile', { userId: player, options: [{ type: 1, name: 'private' }] }))).json();
+    expect(json).toMatchObject({ type: 4, data: { flags: 64, content: 'Your name is hidden from the cross-server leaderboard.' } });
+    expect(await getPublicUserIds(env.DB, [player, other])).toEqual(new Set([other]));
+  });
+
+  it('profile public without a user ID says it failed and stores nothing', async () => {
+    const res = await interact({ type: 2, token: 't-no-user', data: { name: 'profile', options: [{ type: 1, name: 'public' }] } });
+    expect((await res.json()).data.content).toBe('Something went wrong. Please try again.');
+    expect((await env.DB.prepare('SELECT COUNT(*) AS n FROM profiles WHERE user_id = ?').bind('').first()).n).toBe(0);
+  });
+
+  it('profile delete removes global data', async () => {
+    const [player, other] = [newId(), newId()];
+    const now = Date.now();
+    for (const id of [player, other]) {
+      await setProfile(env.DB, id, { isPublic: true, displayName: 'n' }, now);
+      await env.DB.prepare('INSERT INTO global_scores (user_id, game, day, points, correct, updated_at) VALUES (?, ?, ?, 2, 1, ?)')
+        .bind(id, 'universities', '2026-12-18', now)
+        .run();
+    }
+    await forgetUserEverywhere(env, player);
+    const count = (table, id) => env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).bind(id).first('n');
+    expect(await count('profiles', player)).toBe(0);
+    expect(await count('global_scores', player)).toBe(0);
+    expect(await count('profiles', other)).toBe(1);
+    expect(await count('global_scores', other)).toBe(1);
   });
 });
 
@@ -323,6 +377,20 @@ describe('server removal', () => {
     expect(await countIn('scores', guildB)).toBe(1);
     expect(await countIn('guild_settings', guildB)).toBe(1);
     expect(await untouched.stub.info()).toMatchObject({ open: true, code: untouched.code });
+  });
+
+  it('a removed guild leaves the lobby', async () => {
+    const [guildA, guildB] = [newId(), newId()];
+    const add = (code, guildId) =>
+      env.DB
+        .prepare('INSERT INTO lobby_rooms (code, guild_id, guild_name, game, found, total, viewers, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 10, 0, 1, 1)')
+        .bind(code, guildId, 'Test Server', 'universities')
+        .run();
+    await add(`lobby-${guildA}`, guildA);
+    await add(`lobby-${guildB}`, guildB);
+    await removeGuild(env, guildA);
+    expect(await countIn('lobby_rooms', guildA)).toBe(0);
+    expect(await countIn('lobby_rooms', guildB)).toBe(1);
   });
 
   it('a room of a removed server whose end fails writes no scores back when it ends later', async () => {

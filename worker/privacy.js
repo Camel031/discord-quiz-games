@@ -1,6 +1,8 @@
 import { shardOf } from './gatewaycore.js';
 import { deleteGuildSettings, listSettingsGuildIds } from './guilds.js';
 import { CLEANUP_GUILDS_PER_RUN, ROOM_ERASE_BATCH, SCORE_FLUSH_KEEP_MS } from './limits.js';
+import { deleteLobbyRoomsOfGuild } from './lobby.js';
+import { deleteProfileData } from './profiles.js';
 import {
   clearHostUser,
   closeRoom,
@@ -42,6 +44,7 @@ export async function forgetUserEverywhere(env, userId) {
     console.error(`[privacy] a room could not forget a player: ${errorText(result.reason)}`);
   }
   await deleteUserScores(env.DB, userId);
+  await deleteProfileData(env.DB, userId);
   await clearHostUser(env.DB, userId);
   if (failures > 0) throw new Error(`${failures} of ${rooms.length} rooms could not forget the player`);
 }
@@ -80,6 +83,7 @@ export async function removeGuild(env, guildId, { batch = ROOM_ERASE_BATCH } = {
   }
   await deleteGuildScores(db, guildId);
   await deleteGuildSettings(db, guildId);
+  await deleteLobbyRoomsOfGuild(db, guildId);
 
   // The ended rooms of a channel share its Room DO, which holds the last one; erase it once.
   const codesByChannel = new Map();

@@ -39,7 +39,7 @@ export const IDENTIFY_BACKOFF_MS = [0, 15_000, 60_000, 300_000, 900_000];
 export const SCORE_FLUSH_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // Ended rooms erased per server removal run; the rest wait for a later READY cleanup.
 export const ROOM_ERASE_BATCH = 40;
-// Servers one READY cleanup removes; the rest wait for the next READY. Each takes about six D1
+// Servers one READY cleanup removes; the rest wait for the next READY. Each takes about eight D1
 // queries, and the cleanup runs inside the Gateway's invocation.
 export const CLEANUP_GUILDS_PER_RUN = 5;
 // Open WebSockets of the whole site, and of one network (an IPv4 address or an IPv6 /64) over

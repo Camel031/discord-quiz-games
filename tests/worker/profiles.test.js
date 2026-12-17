@@ -1,0 +1,46 @@
+import { env } from 'cloudflare:workers';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { deleteProfileData, getPublicUserIds, setProfile } from '../../worker/profiles.js';
+import { applySchema } from './helpers.js';
+
+beforeAll(() => applySchema(env.DB));
+
+describe('profiles', () => {
+  it('public and private profiles', async () => {
+    const now = Date.now();
+    await setProfile(env.DB, 'p-pub', { isPublic: true, displayName: 'Alice' }, now);
+    await setProfile(env.DB, 'p-priv', { isPublic: false, displayName: 'Bob' }, now);
+    expect(await getPublicUserIds(env.DB, ['p-pub', 'p-priv', 'p-none'])).toEqual(new Set(['p-pub']));
+
+    // An upsert: the later choice wins and the name is replaced.
+    await setProfile(env.DB, 'p-pub', { isPublic: false, displayName: 'Alice2' }, now + 1);
+    await setProfile(env.DB, 'p-priv', { isPublic: true, displayName: 'Bob2' }, now + 1);
+    expect(await getPublicUserIds(env.DB, ['p-pub', 'p-priv'])).toEqual(new Set(['p-priv']));
+    const row = await env.DB.prepare('SELECT display_name FROM profiles WHERE user_id = ?').bind('p-priv').first();
+    expect(row.display_name).toBe('Bob2');
+    expect(await getPublicUserIds(env.DB, [])).toEqual(new Set());
+  });
+
+  it('more than 90 ids are checked in chunks', async () => {
+    const ids = Array.from({ length: 200 }, (_, i) => `chunk-${i}`);
+    const now = Date.now();
+    const publicIds = ids.filter((_, i) => i % 3 === 0);
+    for (const id of publicIds) await setProfile(env.DB, id, { isPublic: true, displayName: id }, now);
+    expect(await getPublicUserIds(env.DB, ids)).toEqual(new Set(publicIds));
+  });
+
+  it('deleting profile data removes the profile and the global scores of one player', async () => {
+    const now = Date.now();
+    await setProfile(env.DB, 'p-del', { isPublic: true, displayName: 'Del' }, now);
+    await setProfile(env.DB, 'p-keep', { isPublic: true, displayName: 'Keep' }, now);
+    for (const user of ['p-del', 'p-keep']) {
+      await env.DB.prepare('INSERT INTO global_scores (user_id, game, day, points, correct, updated_at) VALUES (?, ?, ?, 1, 1, ?)')
+        .bind(user, 'universities', '2026-12-18', now)
+        .run();
+    }
+    await deleteProfileData(env.DB, 'p-del');
+    expect(await getPublicUserIds(env.DB, ['p-del', 'p-keep'])).toEqual(new Set(['p-keep']));
+    const left = await env.DB.prepare("SELECT user_id FROM global_scores WHERE user_id IN ('p-del', 'p-keep')").all();
+    expect(left.results.map((r) => r.user_id)).toEqual(['p-keep']);
+  });
+});

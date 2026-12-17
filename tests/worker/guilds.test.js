@@ -1,7 +1,11 @@
 import { env } from 'cloudflare:workers';
+import { runInDurableObject } from 'cloudflare:test';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { COMMANDS } from '../../worker/commands.js';
 import { devRecorder } from '../../worker/discord.js';
+import { settingsCommand } from '../../worker/guildcommands.js';
+import { getGuildSettings } from '../../worker/guilds.js';
+import { roomName } from '../../worker/registry.js';
 import { applySchema } from './helpers.js';
 import { command, interact, setupInteractions } from './interact.js';
 
@@ -56,7 +60,140 @@ describe('/settings', () => {
     json = await (await setRole(guildId)).json();
     expect(json.data.content).toBe('Host role cleared. Members with Manage Channels can host.');
     json = await (await show(guildId)).json();
-    expect(json).toMatchObject({ type: 4, data: { flags: 64, content: NO_ROLE } });
+    expect(json).toMatchObject({
+      type: 4,
+      data: { flags: 64, content: `${NO_ROLE}\nLobby: off\nCross-server leaderboard: off` },
+    });
+  });
+});
+
+const toggle = (guildId, name, enabled, permissions = MANAGE_SERVER) =>
+  interact(
+    command('settings', {
+      guildId,
+      channelId: 'c-s',
+      permissions,
+      options: [{ type: 1, name, options: [{ type: 5, name: 'enabled', value: enabled }] }],
+    }),
+  );
+const lobbyRows = (guildId) =>
+  env.DB.prepare('SELECT code FROM lobby_rooms WHERE guild_id = ?').bind(guildId).all().then((r) => r.results);
+const addLobbyRow = (code, guildId) =>
+  env.DB
+    .prepare(
+      'INSERT INTO lobby_rooms (code, guild_id, guild_name, game, found, total, viewers, created_at, updated_at) VALUES (?, ?, ?, ?, 0, 10, 0, 1, 1)',
+    )
+    .bind(code, guildId, 'Test Server', 'universities')
+    .run();
+const nameIs = (name) => devRecorder.respondWith('getGuild', async () => ({ ok: true, status: 200, data: { name } }));
+
+describe('/settings lobby and leaderboard', () => {
+  it('lobby on stores the server name', async () => {
+    const guildId = 'g-lobby-on';
+    nameIs('Test Server');
+    const json = await (await toggle(guildId, 'lobby', true)).json();
+    expect(json).toMatchObject({
+      type: 4,
+      data: {
+        flags: 64,
+        content:
+          "Rooms opened from now on are listed in the public lobby at https://quiz.example/lobby/. Players' nicknames will be shown there.",
+      },
+    });
+    expect(calls('getGuild')[0].args[0]).toBe(guildId);
+    expect(await getGuildSettings(env.DB, guildId)).toMatchObject({ lobby: true, leaderboard: false, guildName: 'Test Server' });
+  });
+
+  it('lobby on fails cleanly when the name cannot be read', async () => {
+    const guildId = 'g-lobby-fail';
+    devRecorder.respondWith('getGuild', async () => ({ ok: false, status: 500 }));
+    const json = await (await toggle(guildId, 'lobby', true)).json();
+    expect(json).toMatchObject({ type: 4, data: { flags: 64, content: "Could not read this server's name. Please try again." } });
+    expect(await getGuildSettings(env.DB, guildId)).toMatchObject({ lobby: false, guildName: null });
+  });
+
+  it("lobby off removes the server's lobby rows", async () => {
+    const guildId = 'g-lobby-off';
+    nameIs('Test Server');
+    await toggle(guildId, 'lobby', true);
+    await interact(command('start', { guildId, channelId: 'c-lobby-off' }));
+    const [{ code }] = await roomRows(guildId);
+    const stub = env.ROOM.getByName(roomName(guildId, 'c-lobby-off'));
+    await runInDurableObject(stub, (instance) => {
+      instance.meta.lobby = true;
+    });
+    await addLobbyRow(code, guildId);
+    await addLobbyRow('other-code', 'g-lobby-other');
+
+    const json = await (await toggle(guildId, 'lobby', false)).json();
+    expect(json.data.content).toBe('Rooms in this server are no longer listed in the lobby.');
+    expect(await lobbyRows(guildId)).toEqual([]);
+    expect(await lobbyRows('g-lobby-other')).toHaveLength(1);
+    expect(await getGuildSettings(env.DB, guildId)).toMatchObject({ lobby: false, guildName: 'Test Server' });
+    expect(await runInDurableObject(stub, (instance) => instance.meta.lobby)).toBe(false);
+  });
+
+  it('lobby off says so when a room could not be told', async () => {
+    const guildId = 'g-lobby-off-fail';
+    await interact(command('start', { guildId, channelId: 'c-lobby-off-fail' }));
+    const unreachable = async () => {
+      throw new Error('room is unreachable');
+    };
+    const failing = { ...env, ROOM: { getByName: () => ({ setLobby: unreachable }) } };
+    const interaction = command('settings', {
+      guildId,
+      channelId: 'c-s',
+      permissions: MANAGE_SERVER,
+      options: [{ type: 1, name: 'lobby', options: [{ type: 5, name: 'enabled', value: false }] }],
+    });
+    const res = await settingsCommand({ env: failing, interaction, memberBits: 32n, origin: 'https://quiz.example' });
+    expect((await res.json()).data.content).toBe(
+      'Rooms in this server are no longer listed in the lobby. A running room may stay listed for a few minutes.',
+    );
+  });
+
+  it('leaderboard on and off', async () => {
+    const guildId = 'g-board';
+    let json = await (await toggle(guildId, 'leaderboard', true)).json();
+    expect(json).toMatchObject({
+      type: 4,
+      data: {
+        flags: 64,
+        content: 'Scores from this server now count toward the cross-server leaderboard, for players who chose /profile public.',
+      },
+    });
+    expect(await getGuildSettings(env.DB, guildId)).toMatchObject({ leaderboard: true });
+    json = await (await toggle(guildId, 'leaderboard', false)).json();
+    expect(json.data.content).toBe('Scores from this server no longer count toward the cross-server leaderboard.');
+    expect(await getGuildSettings(env.DB, guildId)).toMatchObject({ leaderboard: false });
+  });
+
+  it('lobby and leaderboard need manage server', async () => {
+    for (const name of ['lobby', 'leaderboard']) {
+      const json = await (await toggle('g-board-perm', name, true, '16')).json();
+      expect(json.data.content).toBe(NEED_MANAGE_SETTINGS);
+    }
+    expect(await getGuildSettings(env.DB, 'g-board-perm')).toMatchObject({ lobby: false, leaderboard: false });
+  });
+
+  it('show lists every setting', async () => {
+    const guildId = 'g-show-all';
+    nameIs('Test Server');
+    await setRole(guildId, 'r9');
+    await toggle(guildId, 'lobby', true);
+    await toggle(guildId, 'leaderboard', true);
+    const json = await (await show(guildId)).json();
+    expect(json.data.content).toBe('Host role: <@&r9>\nLobby: on\nCross-server leaderboard: on');
+  });
+
+  it('declares the new subcommands', () => {
+    const byName = Object.fromEntries(COMMANDS.map((c) => [c.name, c]));
+    for (const name of ['lobby', 'leaderboard']) {
+      const sub = byName.settings.options.find((o) => o.name === name);
+      expect(sub.type).toBe(1);
+      expect(sub.options).toMatchObject([{ type: 5, name: 'enabled', required: true }]);
+    }
+    expect(byName.profile.options.map((o) => o.name)).toEqual(['delete', 'public', 'private']);
   });
 });
 

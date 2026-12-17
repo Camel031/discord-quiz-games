@@ -499,6 +499,13 @@ export class RoomDO extends DurableObject {
     return this.#runCommand(cmd);
   }
 
+  /** Whether this room may be listed in the public lobby; rooms stored before 3b have no flag (false). */
+  async setLobby(on) {
+    if (!this.#isOpen()) return;
+    this.meta.lobby = on === true;
+    this.#save(['meta']);
+  }
+
   async rotateHostSecret() {
     const hostSecret = newHostSecret();
     const hostHash = await hashSecret(hostSecret);

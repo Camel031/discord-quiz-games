@@ -19,6 +19,7 @@ export const REQUIRED_BOT_PERMISSIONS = [
 
 const SUBCOMMAND = 1;
 const STRING_OPTION = 3;
+const BOOLEAN_OPTION = 5;
 const ROLE_OPTION = 8;
 const choices = () => GAMES.map(({ title, key }) => ({ name: title, value: key }));
 const gameOption = (required) => ({
@@ -72,13 +73,31 @@ export const COMMANDS = [
         description: 'Set or clear the role that may host',
         options: [{ type: ROLE_OPTION, name: 'role', description: 'The role that may host', required: false }],
       },
+      {
+        type: SUBCOMMAND,
+        name: 'lobby',
+        description: "List this server's rooms in the public lobby",
+        options: [{ type: BOOLEAN_OPTION, name: 'enabled', description: 'List rooms in the lobby', required: true }],
+      },
+      {
+        type: SUBCOMMAND,
+        name: 'leaderboard',
+        description: "Count this server's scores toward the cross-server leaderboard",
+        options: [
+          { type: BOOLEAN_OPTION, name: 'enabled', description: 'Count scores toward the leaderboard', required: true },
+        ],
+      },
     ],
     ...IN_SERVERS,
   },
   {
     name: 'profile',
     description: 'Manage your quiz data',
-    options: [{ type: SUBCOMMAND, name: 'delete', description: 'Delete your quiz scores in every server' }],
+    options: [
+      { type: SUBCOMMAND, name: 'delete', description: 'Delete your quiz scores in every server' },
+      { type: SUBCOMMAND, name: 'public', description: 'Show your name on the cross-server leaderboard' },
+      { type: SUBCOMMAND, name: 'private', description: 'Hide your name from the cross-server leaderboard' },
+    ],
     ...IN_SERVERS_AND_DM,
   },
   { name: 'help', description: 'Show the quiz commands', ...IN_SERVERS_AND_DM },

@@ -3,8 +3,49 @@ import { PERMISSIONS } from './commands.js';
 /** Per-server settings kept in D1 (guild_settings). */
 
 export async function getGuildSettings(db, guildId) {
-  const row = await db.prepare('SELECT host_role_id FROM guild_settings WHERE guild_id = ?').bind(guildId).first();
-  return { hostRoleId: row?.host_role_id ?? null };
+  const row = await db
+    .prepare('SELECT host_role_id, lobby, leaderboard, guild_name FROM guild_settings WHERE guild_id = ?')
+    .bind(guildId)
+    .first();
+  return {
+    hostRoleId: row?.host_role_id ?? null,
+    lobby: row?.lobby === 1,
+    leaderboard: row?.leaderboard === 1,
+    guildName: row?.guild_name ?? null,
+  };
+}
+
+/** Turn the lobby on or off; a guildName of undefined keeps the stored name. */
+export async function setLobbySetting(db, guildId, on, guildName, now) {
+  await db
+    .prepare(
+      'INSERT INTO guild_settings (guild_id, lobby, guild_name, updated_at) VALUES (?, ?, ?, ?) ' +
+        'ON CONFLICT (guild_id) DO UPDATE SET lobby = excluded.lobby, ' +
+        'guild_name = COALESCE(excluded.guild_name, guild_settings.guild_name), updated_at = excluded.updated_at',
+    )
+    .bind(guildId, on ? 1 : 0, guildName ?? null, now)
+    .run();
+}
+
+export async function setLeaderboard(db, guildId, on, now) {
+  await db
+    .prepare(
+      'INSERT INTO guild_settings (guild_id, leaderboard, updated_at) VALUES (?, ?, ?) ' +
+        'ON CONFLICT (guild_id) DO UPDATE SET leaderboard = excluded.leaderboard, updated_at = excluded.updated_at',
+    )
+    .bind(guildId, on ? 1 : 0, now)
+    .run();
+}
+
+/** Keep the server's name up to date for the lobby. */
+export async function setGuildName(db, guildId, guildName, now) {
+  await db
+    .prepare(
+      'INSERT INTO guild_settings (guild_id, guild_name, updated_at) VALUES (?, ?, ?) ' +
+        'ON CONFLICT (guild_id) DO UPDATE SET guild_name = excluded.guild_name, updated_at = excluded.updated_at',
+    )
+    .bind(guildId, guildName, now)
+    .run();
 }
 
 /** Set the role that may host; a null roleId clears it. */
