@@ -53,7 +53,7 @@ function helpText() {
     '/settings host-role [role]: set or clear the role that may host (Manage Server)',
     '/profile delete: delete your quiz scores in every server',
     '/help: show this message',
-    '/start, /end, /game and /host need Manage Channels or the host role',
+    "/start, /end, /game and /host need Manage Channels or the host role; the room's opener can also use /end, /game and /host",
     'Games:',
     ...GAMES.map((game) => `${game.key}: ${game.title}`),
   ].join('\n');

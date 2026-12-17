@@ -497,6 +497,40 @@ describe('gateway checks and limits', () => {
     expect((await stub.status()).identifiesToday).toBe(1);
   });
 
+  it('a socket without Hello and with an empty session ID identifies again', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-empty-session-no-hello');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.session = { ...instance.session, sessionId: '' };
+    });
+    await stub.register('1000000000000000066', '2000000000000000067');
+    await runInDurableObject(stub, (instance) => {
+      instance.openedAt = Date.now() - 2 * GATEWAY_CHECK_MS - 1;
+    });
+    await runDurableObjectAlarm(stub);
+    expect(sockets[0].closeCalls.map(([code]) => code)).toEqual([4900]);
+    // An empty ID is no session to resume: a fresh Identify waits for the jittered alarm.
+    expect(sockets).toHaveLength(1);
+    await runDurableObjectAlarm(stub);
+    expect(sockets).toHaveLength(2);
+    expect(sockets[1].url).toBe(GATEWAY_URL);
+  });
+
+  it('the alarm does not store a session with an empty ID', async () => {
+    const stub = env.GATEWAY.getByName('gateway:test-empty-session-save');
+    const sockets = await useFakeSockets(stub);
+    await runInDurableObject(stub, (instance) => {
+      instance.session = { ...instance.session, sessionId: '' };
+      instance.random = () => 0.5;
+    });
+    await stub.register('1000000000000000067', '2000000000000000068');
+    await hello(stub, sockets[0]);
+    await beatIsDue(stub);
+    await runDurableObjectAlarm(stub);
+    expect(sockets[0].sent.map((p) => p.op)).toEqual([2, 1]);
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.kv.get('session'))).toBeUndefined();
+  });
+
   it('a resume is not counted against the identify cap', async () => {
     const stub = env.GATEWAY.getByName('gateway:test-identify-count');
     const sockets = await useFakeSockets(stub);

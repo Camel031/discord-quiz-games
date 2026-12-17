@@ -381,6 +381,8 @@ describe('interactions endpoint', () => {
     for (const key of ['universities', 'livehouses', 'festivals']) expect(json.data.content).toContain(key);
     expect(json.data.content).toContain('/rank [game|all]');
     expect(json.data.content).toContain('/reset <game|all>');
-    expect(json.data.content).toContain('/start, /end, /game and /host need Manage Channels or the host role');
+    expect(json.data.content).toContain(
+      "/start, /end, /game and /host need Manage Channels or the host role; the room's opener can also use /end, /game and /host",
+    );
   });
 });

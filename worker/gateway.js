@@ -388,13 +388,13 @@ export class GatewayDO extends DurableObject {
       if (!delayed) this.#connect();
     } else if (this.session.heartbeatMs === null && now - this.openedAt > 2 * GATEWAY_CHECK_MS) {
       // No Hello arrived: the socket is stuck, so replace it (resume when a session exists).
-      this.#reconnect('hello-timeout', this.session.sessionId !== null);
+      this.#reconnect('hello-timeout', Boolean(this.session.sessionId));
     } else {
       const result = heartbeatAction(this.session, now);
       this.session = result.session;
       this.#apply(result.actions, 'zombie');
     }
-    if (this.session.sessionId !== null) this.#saveSession();
+    if (this.session.sessionId) this.#saveSession();
     console.log(JSON.stringify({ gateway: this.shard, ...this.counts }));
     this.counts = { received: 0, forwarded: 0, dropped: 0 };
     // With no socket, a delayed reconnect alarm is already set and must stay.
