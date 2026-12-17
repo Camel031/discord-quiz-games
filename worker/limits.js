@@ -22,6 +22,10 @@ export const GATEWAY_CHECK_MS = 15_000;
 export const CLIENT_MESSAGE_MAX_CHARS = 4096;
 export const SCORE_FLUSH_MS = 10_000;
 export const SCORE_RETRY_MS = 60_000;
+// A room whose end failed tries again this long after the first failure, twice as long after each
+// further one, but never waits longer than the maximum. The runtime's own alarm retries stop after six.
+export const ALARM_RETRY_BASE_MS = 60_000;
+export const ALARM_RETRY_MAX_MS = 30 * 60_000;
 export const RANK_SIZE = 10;
 // How often a Gateway checks its channels against their rooms, and a room checks itself
 // against D1 and the Gateway.

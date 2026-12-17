@@ -625,8 +625,9 @@ describe('room durable object', () => {
       instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
       saveRoom(state.storage.kv, { meta: instance.meta });
     });
-    const failure = await runDurableObjectAlarm(stub).then(() => null, (err) => err);
-    expect(failure?.message).toMatch(/D1 is down/);
+    // The alarm logs the failure and sets its own next try instead of throwing.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+    expect(await runInDurableObject(stub, (instance, state) => state.storage.getAlarm())).toBeTypeOf('number');
 
     const endedAt = () => env.DB.prepare('SELECT ended_at FROM rooms WHERE code = ?').bind(code).first('ended_at');
     const resultPosts = () =>
@@ -644,10 +645,9 @@ describe('room durable object', () => {
     const late = await connect(stub);
     expect((await closed(late)).code).toBe(4004);
 
-    // The runtime retries a throwing alarm handler; runDurableObjectAlarm already removed the alarm,
-    // so call the handler as that retry would, from a fresh instance.
+    // The next try runs in a fresh instance.
     await evictDurableObject(stub);
-    await runInDurableObject(stub, (instance) => instance.alarm());
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
 
     expect(resultPosts()).toHaveLength(1);
     expect(viewer.messages.filter((m) => m.type === 'ended')).toHaveLength(1);
@@ -711,8 +711,7 @@ describe('room durable object', () => {
       instance.meta.lastActivityAt = Date.now() - 31 * 60 * 1000;
       saveRoom(state.storage.kv, { meta: instance.meta });
     });
-    const failure = await runDurableObjectAlarm(stub).then(() => null, (err) => err);
-    expect(failure?.message).toMatch(/D1 batch is down/);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect((await stub.info()).ending).toBe(true);
     expect(await stub.erase()).toBe(false);
     await runInDurableObject(stub, (instance) => {

@@ -6,6 +6,8 @@ import { devRecorder, getDiscord } from './discord.js';
 import { GAMES, GAME_KEYS, gameByKey } from './games.js';
 import { shardOf } from './gatewaycore.js';
 import {
+  ALARM_RETRY_BASE_MS,
+  ALARM_RETRY_MAX_MS,
   CLIENT_MESSAGE_LIMIT,
   CLIENT_MESSAGE_WINDOW_MS,
   HELLO_TIMEOUT_MS,
@@ -64,6 +66,9 @@ const encoder = new TextEncoder();
 // page show; Discord user IDs stay in the tally.
 const summaryRow = ({ name, points, correct, attempts }) => ({ name, points, correct, attempts });
 
+// How long a room waits before it tries its end again, after the given number of failures.
+const endRetryDelay = (failures) => Math.min(ALARM_RETRY_BASE_MS * 2 ** (failures - 1), ALARM_RETRY_MAX_MS);
+
 function closeSocket(ws, code, reason) {
   try {
     ws.close(code, reason);
@@ -111,6 +116,8 @@ export class RoomDO extends DurableObject {
     // Also kept by a half-ended room, which still has to write it.
     this.scores = record?.scores ?? newScoreBuffer();
     this.summary = record?.summary ?? null;
+    // An inflight batch at load time is a write a restart cut off; it goes out at the next alarm.
+    if (this.scores.inflight !== null && this.scores.retryAt === null) this.scores.retryAt = Date.now();
     this.room = null; // non-null exactly while the room is open
     this.visibleImages = new Set(); // festival item IDs whose image may be served
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
@@ -203,7 +210,8 @@ export class RoomDO extends DurableObject {
   }
 
   // The alarm wakes the room at the earliest of its lifetime end, its idle end, its next check,
-  // the next reaction, the next score write and the next hello deadline.
+  // the next reaction, the next score write and the next hello deadline. A room that is ending
+  // has only its next try at the end left, which #endFailed sets.
   async #scheduleAlarm(now) {
     if (!this.#isOpen()) return;
     const times = [
@@ -315,8 +323,10 @@ export class RoomDO extends DurableObject {
     const now = Date.now();
     this.meta.lastActivityAt = now;
     this.#save(['meta', 'room', 'announced']);
-    // A failed write is logged and retried by the alarm; the command itself succeeded.
-    if (SCORE_WRITE_ACTIONS.includes(action)) await this.#flushScores(now);
+    // A failed write is logged and retried by the alarm; the command itself succeeded. While a
+    // failed batch waits for its retry time the command does not wait for D1 again.
+    const waiting = this.scores.retryAt !== null && this.scores.retryAt > now;
+    if (SCORE_WRITE_ACTIONS.includes(action) && !waiting) await this.#flushScores(now);
     await this.#scheduleAlarm(now);
     return result ?? null;
   }
@@ -367,6 +377,9 @@ export class RoomDO extends DurableObject {
     let orphaned = false;
     try {
       const row = await findOpenRoom(this.env.DB, meta.code);
+      // The room ended meanwhile (also while the alarm sent reactions): its channel must not be
+      // registered again after the end's unregister.
+      if (this.meta !== meta || !this.#isOpen()) return;
       orphaned = row === null || row.guildId !== meta.guildId || row.channelId !== meta.channelId;
       if (!orphaned) await this.#gatewayCall(meta.guildId, 'register', meta.guildId, meta.channelId);
     } catch (err) {
@@ -376,8 +389,7 @@ export class RoomDO extends DurableObject {
     if (this.meta !== meta) return;
     meta.checkedAt = now;
     this.#save(['meta']);
-    // Outside the try: a failed end throws, so the runtime retries the alarm and finishes it.
-    if (orphaned) await this.end('orphaned');
+    if (orphaned) await this.#endFromAlarm('orphaned');
   }
 
   async open({ code, guildId, channelId, hostUserId, game, now }) {
@@ -510,10 +522,32 @@ export class RoomDO extends DurableObject {
     if (this.ending !== null) return this.ending;
     if (this.meta?.endedAt != null) return { summary: this.summary };
     if (!this.#isOpen() && !this.#isHalfEnded()) throw new Error('room is not open');
-    this.ending = this.#finish(reason).finally(() => {
-      this.ending = null;
-    });
+    this.ending = this.#finish(reason)
+      .catch((err) => this.#endFailed(err))
+      .finally(() => {
+        this.ending = null;
+      });
     return this.ending;
+  }
+
+  // A failed end is tried again by the alarm, later after each failure: the runtime retries a
+  // throwing alarm only six times, and an end called over RPC not at all. The failure count is
+  // stored so the wait keeps growing in a new instance. The error goes on to the caller, which logs it.
+  async #endFailed(err) {
+    const failures = (this.meta.endFailures ?? 0) + 1;
+    this.meta.endFailures = failures;
+    this.#save(['meta']);
+    await this.ctx.storage.setAlarm(Date.now() + endRetryDelay(failures));
+    throw err;
+  }
+
+  // An end started by the alarm. Its failure is logged and not thrown: #endFailed has set the next try.
+  async #endFromAlarm(reason) {
+    try {
+      await this.end(reason);
+    } catch (err) {
+      console.error('[room] ending the room failed; it is tried again later', err.message);
+    }
   }
 
   // A retry after a failure only redoes the score, D1 and storage steps; the announcement runs once.
@@ -523,8 +557,9 @@ export class RoomDO extends DurableObject {
     await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
     await this.#gatewayCall(this.meta.guildId, 'unregister', this.meta.guildId, this.meta.channelId);
     await this.ctx.storage.deleteAll();
-    // The ended record is kept for good (owner decision Q5), without the host's user ID or secret hash.
-    const { hostUserId: _hostUserId, hostHash: _hostHash, ...kept } = this.meta;
+    // The ended record is kept for good (owner decision Q5), without the host's user ID or secret
+    // hash (#announceEnd dropped them; a room that began ending before that change still has them).
+    const { hostUserId: _hostUserId, hostHash: _hostHash, endFailures: _endFailures, ...kept } = this.meta;
     this.meta = { ...kept, endedAt: this.meta.endingAt };
     this.scores = newScoreBuffer(); // deleteAll removed the stored one, which is fully written
     saveRoom(this.ctx.storage.kv, { meta: this.meta, summary: this.summary });
@@ -532,10 +567,13 @@ export class RoomDO extends DurableObject {
   }
 
   // The end marker and summary are stored before anyone is told, and the room stops taking
-  // answers, commands and viewers from here on. The scores stay until #finish has written them.
+  // answers, commands and viewers from here on. Only the scores stay until #finish has written
+  // them: the players' IDs in the tally and the host's user ID and secret hash go now, since an
+  // ending room takes no host commands.
   async #announceEnd(reason) {
     const summary = this.#summary();
-    this.meta = { ...this.meta, endingAt: Date.now(), endReason: reason };
+    const { hostUserId: _hostUserId, hostHash: _hostHash, ...kept } = this.meta;
+    this.meta = { ...kept, endingAt: Date.now(), endReason: reason };
     this.summary = summary;
     this.room = null;
     this.visibleImages = new Set();
@@ -543,7 +581,17 @@ export class RoomDO extends DurableObject {
     this.recent = [];
     this.announced = [];
     this.reactions = null;
-    saveRoom(this.ctx.storage.kv, { meta: this.meta, summary, scores: this.scores });
+    // undefined deletes a stored part.
+    saveRoom(this.ctx.storage.kv, {
+      meta: this.meta,
+      summary,
+      scores: this.scores,
+      room: undefined,
+      tally: undefined,
+      recent: undefined,
+      announced: undefined,
+      reactions: undefined,
+    });
     this.#broadcast({ type: 'ended', summary });
     for (const ws of this.ctx.getWebSockets()) {
       this.released.add(ws.deserializeAttachment().id);
@@ -591,17 +639,17 @@ export class RoomDO extends DurableObject {
   }
 
   async alarm() {
-    // The runtime retries an alarm that threw, which finishes an end that failed halfway.
+    // The next try of an end that failed halfway, set by #endFailed.
     if (this.#isHalfEnded()) {
-      await this.end(this.meta.endReason);
+      await this.#endFromAlarm(this.meta.endReason);
       return;
     }
     if (!this.#isOpen()) return;
     const now = Date.now();
     if (now >= this.meta.createdAt + LIFETIME_MS) {
-      await this.end('lifetime');
+      await this.#endFromAlarm('lifetime');
     } else if (now >= this.meta.lastActivityAt + IDLE_MS) {
-      await this.end('idle');
+      await this.#endFromAlarm('idle');
     } else {
       for (const [ws, at] of this.#helloDeadlines()) if (now >= at) closeSocket(ws, POLICY, 'hello timeout');
       // Reactions first: a slow D1 write must not hold them back.
