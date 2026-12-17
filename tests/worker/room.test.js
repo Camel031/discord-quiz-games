@@ -5,7 +5,7 @@ import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
 import {
   CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, HOST_MESSAGE_LIMIT, LIFETIME_MS, MAX_VIEWERS_PER_ROOM,
-  REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
+  PLAYER_MESSAGE_WINDOW_MS, REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
 } from '../../worker/limits.js';
 import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
 import { saveRoom } from '../../worker/roomstore.js';
@@ -362,6 +362,29 @@ describe('room durable object', () => {
     expect(await chat('m9', 'nope9')).toEqual({ statuses: [], ignored: 'rate' });
     expect((await chat('m10', 'nope10', 'u2', 'bob')).ignored).toBeNull();
     expect(await chat('m9', 'nope9')).toEqual({ statuses: [], ignored: 'duplicate' });
+  });
+
+  it("the alarm forgets the players' message windows that have passed", async () => {
+    const { stub, chat } = await openTestRoom('chat-windows');
+    try {
+      await chat('m1', 'nope1');
+      const kept = [];
+      await runInDurableObject(stub, (instance) => {
+        const limiter = instance.chatLimiter;
+        // A player whose last message is older than the window.
+        limiter.allow('u-old', Date.now() - PLAYER_MESSAGE_WINDOW_MS - 1000);
+        const real = limiter.prune;
+        limiter.prune = (now) => {
+          const size = real(now);
+          kept.push(size);
+          return size;
+        };
+      });
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(kept).toEqual([1]);
+    } finally {
+      await stub.end('host');
+    }
   });
 
   it('the room survives eviction', async () => {
@@ -1165,6 +1188,69 @@ describe('connection limits', () => {
       await waitFor(async () => (await attachments(stub)).length === 0);
       expect(calls).toHaveLength(2);
     } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a connection the room closed is released once, even if the room was evicted before the close', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('closed-by-room-evicted');
+    try {
+      const calls = await recordingCounter(stub, { admit: 'ok' });
+      const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket', ...asClient(KEY) } });
+      const ws = res.webSocket;
+      ws.accept({ allowHalfOpen: true }); // it answers the close frame only below
+      ws.send('not json');
+      const name = roomName(guildId, channelId);
+      await waitFor(() => calls.length === 2);
+      expect(calls).toEqual([['admit', name, KEY], ['release', name, KEY]]);
+      // A new instance has none of the releases the last one kept in memory.
+      await evictDurableObject(stub);
+      const after = await recordingCounter(stub);
+      ws.close(1000, 'bye');
+      await waitFor(async () => (await attachments(stub)).length === 0);
+      expect(after).toEqual([]);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('connections that never said hello are closed and released together', async () => {
+    const { stub, guildId, channelId } = await openTestRoom('hello-timeouts');
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      let releases = 0;
+      const waiting = [];
+      const calls = await recordingCounter(stub, {
+        admit: 'ok',
+        // The first release hangs until the test lets it go and the second fails; the rest answer at once.
+        release: () => {
+          releases += 1;
+          if (releases === 1) {
+            return new Promise((resolve) => {
+              waiting.push(resolve);
+            });
+          }
+          if (releases === 2) throw new Error('counter is down');
+          return undefined;
+        },
+      });
+      const keys = ['aaaa000011110001', 'aaaa000011110002', 'aaaa000011110003'];
+      const silent = [];
+      for (const key of keys) silent.push(await connect(stub, asClient(key)));
+      await ageSockets(stub);
+      const alarm = runDurableObjectAlarm(stub);
+      await waitFor(() => releases === keys.length);
+      for (const client of silent) expect(await reasonOf(client)).toEqual([1008, 'hello timeout']);
+      await runInDurableObject(stub, () => waiting.forEach((resolve) => resolve()));
+      expect(await alarm).toBe(true);
+      const name = roomName(guildId, channelId);
+      expect(calls.filter(([method]) => method === 'release').sort()).toEqual(keys.map((key) => ['release', name, key]));
+      const logged = errors.mock.calls.map((args) => args.join(' ')).filter((line) => line.includes('connection counter'));
+      expect(logged).toEqual(['[room] connection counter release failed counter is down']);
+      // The rest of the alarm ran too: the next one is set, past every hello deadline.
+      expect(await alarmOf(stub)).toBeGreaterThan(Date.now() + HELLO_TIMEOUT_MS);
+    } finally {
+      errors.mockRestore();
       await stub.end('host');
     }
   });

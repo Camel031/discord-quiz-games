@@ -189,6 +189,85 @@ describe('a room whose end fails', () => {
     expect(await runAlarm(stub)).toBeNull();
     expect((await stub.info()).ending).toBe(false);
   });
+
+  it('throws to the runtime from its alarm when it cannot set its next try', async () => {
+    const { stub, code } = await openTestRoom('end-retry-unset');
+    const closing = { left: 2 };
+    await wire(stub, { closing });
+    await makeIdle(stub);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(await runAlarm(stub)).not.toBeNull();
+      await runInDurableObject(stub, (instance) => {
+        instance.ctx.storage.setAlarm = async () => {
+          throw new Error('storage is down');
+        };
+      });
+      // No next try is set, so only the runtime's own retry of this alarm can bring the end back.
+      const failure = await runDurableObjectAlarm(stub).then(() => null, (err) => err);
+      expect(failure?.message).toMatch(/D1 is down.*storage is down/);
+    } finally {
+      await runInDurableObject(stub, (instance) => {
+        delete instance.ctx.storage.setAlarm;
+      });
+      errors.mockRestore();
+    }
+    // The runtime's retry, once D1 is back, finishes the end.
+    await runInDurableObject(stub, (instance) => instance.alarm());
+    expect(await endedAt(code)).toBeTypeOf('number');
+    expect(await stub.info()).toMatchObject({ open: false, ending: false });
+  });
+
+  it('called twice at once fails once for both and is told once when it ends', async () => {
+    const { stub, code, channelId, chat } = await openTestRoom('end-twice');
+    await chat('m1', '臺大');
+    const closing = { down: true };
+    // The first end's close in D1 waits at a gate and then fails; the second end is called while
+    // it waits. Both calls are made inside the room, so the second one surely comes before the
+    // gate opens (a fetch from the test may reach the room before an RPC sent earlier).
+    const failures = await runInDurableObject(stub, async (instance) => {
+      let atGate;
+      const reached = new Promise((resolve) => {
+        atGate = resolve;
+      });
+      let openGate;
+      const gate = new Promise((resolve) => {
+        openGate = resolve;
+      });
+      const realEnv = instance.env;
+      const db = {
+        prepare(sql) {
+          if (!closing.down || !sql.startsWith('UPDATE rooms SET ended_at')) return realEnv.DB.prepare(sql);
+          return {
+            bind: () => ({
+              run: async () => {
+                atGate();
+                await gate;
+                throw new Error('D1 is down');
+              },
+            }),
+          };
+        },
+        batch: (statements) => realEnv.DB.batch(statements),
+      };
+      instance.env = Object.create(realEnv, { DB: { value: db } });
+      const first = instance.end('command').then(() => null, (err) => err.message);
+      await reached;
+      const second = instance.end('command').then(() => null, (err) => err.message);
+      openGate();
+      return Promise.all([first, second]);
+    });
+    expect(failures).toEqual(['D1 is down', 'D1 is down']);
+    const meta = await runInDurableObject(stub, (instance, state) => state.storage.kv.get('meta'));
+    expect(meta.endFailures).toBe(1);
+
+    closing.down = false;
+    expect(await runAlarm(stub)).toBeNull();
+    expect(await endedAt(code)).toBeTypeOf('number');
+    const posts = devRecorder.calls.filter((call) => call.method === 'postMessage' && call.args[0] === channelId);
+    expect(posts).toHaveLength(1);
+    expect(posts[0].args[1]).toMatch(/^Room ended\. Results:/);
+  });
 });
 
 describe('a room check', () => {

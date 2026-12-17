@@ -70,6 +70,15 @@ const summaryRow = ({ name, points, correct, attempts }) => ({ name, points, cor
 // How long a room waits before it tries its end again, after the given number of failures.
 const endRetryDelay = (failures) => Math.min(ALARM_RETRY_BASE_MS * 2 ** (failures - 1), ALARM_RETRY_MAX_MS);
 
+// A failed end whose next try could not be stored or scheduled, so nothing would try it again. An
+// end started by the alarm throws this on, and the runtime retries that alarm.
+class EndRetryNotSet extends Error {
+  constructor(endError, setError) {
+    super(`${endError.message}; the next try could not be set: ${setError.message}`, { cause: setError });
+    this.name = 'EndRetryNotSet';
+  }
+}
+
 function closeSocket(ws, code, reason) {
   try {
     ws.close(code, reason);
@@ -92,7 +101,7 @@ const sendJson = (ws, message) => sendText(ws, JSON.stringify(message));
  * One public room, named roomName(guildId, channelId). It wraps a LocalRoom, talks to browsers
  * over hibernatable WebSockets and keeps everything in ctx.storage.kv, so an evicted object
  * comes back as the same room. Only the rate limiters and the released connection ids live in
- * memory alone.
+ * memory alone; a connection the room closed itself also keeps its release in its attachment.
  */
 export class RoomDO extends DurableObject {
   constructor(ctx, env) {
@@ -362,24 +371,29 @@ export class RoomDO extends DurableObject {
   }
 
   // Tell the counter that an accepted connection is gone, once. An ended room was dropped as a whole.
-  async #release(ws) {
-    const { id, key } = ws.deserializeAttachment();
-    if (!this.#isOpen() || this.released.has(id)) return;
-    this.released.add(id);
-    await this.#counterCall('release', key);
+  // With store the release is also kept in the socket's attachment, which outlives this.released.
+  async #release(ws, { store = false } = {}) {
+    const attachment = ws.deserializeAttachment();
+    if (!this.#isOpen() || attachment.released === true || this.released.has(attachment.id)) return;
+    this.released.add(attachment.id);
+    if (store) ws.serializeAttachment({ ...attachment, released: true });
+    await this.#counterCall('release', attachment.key);
   }
 
   // Close a connection the room accepted and give its count back now: the browser may answer the
   // close late or never, and once a sync of the counter no longer counts the socket, a late
-  // release would free the place of another connection with the same key.
+  // release would free the place of another connection with the same key. The browser's close may
+  // also come after a hibernation or an eviction (which empty this.released) or after the alarm
+  // forgot the socket, so the release is stored with the socket.
   async #drop(ws, code, reason) {
     closeSocket(ws, code, reason);
-    await this.#release(ws);
+    await this.#release(ws, { store: true });
   }
 
-  // Forget the message windows and releases of connections that are gone; they live in memory
-  // only and would pile up over a long room.
+  // Forget the message windows of players and connections that have passed, and the releases of
+  // connections that are gone; they live in memory only and would pile up over a long room.
   #forgetGone(now) {
+    this.chatLimiter.prune(now);
     this.messageLimiter.prune(now);
     this.hostMessageLimiter.prune(now);
     const live = new Set(this.ctx.getWebSockets().map((ws) => ws.deserializeAttachment().id));
@@ -555,17 +569,23 @@ export class RoomDO extends DurableObject {
   // stored so the wait keeps growing in a new instance. The error goes on to the caller, which logs it.
   async #endFailed(err) {
     const failures = (this.meta.endFailures ?? 0) + 1;
-    this.meta.endFailures = failures;
-    this.#save(['meta']);
-    await this.ctx.storage.setAlarm(Date.now() + endRetryDelay(failures));
+    try {
+      this.meta.endFailures = failures;
+      this.#save(['meta']);
+      await this.ctx.storage.setAlarm(Date.now() + endRetryDelay(failures));
+    } catch (setErr) {
+      throw new EndRetryNotSet(err, setErr);
+    }
     throw err;
   }
 
-  // An end started by the alarm. Its failure is logged and not thrown: #endFailed has set the next try.
+  // An end started by the alarm. Its failure is logged and not thrown when #endFailed has set the
+  // next try; otherwise it goes on to the runtime, which retries the alarm.
   async #endFromAlarm(reason) {
     try {
       await this.end(reason);
     } catch (err) {
+      if (err instanceof EndRetryNotSet) throw err;
       console.error('[room] ending the room failed; it is tried again later', err.message);
     }
   }
@@ -674,12 +694,17 @@ export class RoomDO extends DurableObject {
       await this.#endFromAlarm('idle');
     } else {
       this.#forgetGone(now);
-      for (const [ws, at] of this.#helloDeadlines()) {
-        if (now < at) continue;
+      // Every timed-out socket is closed at once and their releases go out together: a slow
+      // counter delays the rest of the alarm once, not once per socket, and closes no socket late.
+      const timedOut = this.#helloDeadlines().filter(([, at]) => now >= at);
+      const drops = timedOut.map(async ([ws]) => {
         // As 'closed' a socket whose close failed has no deadline left to bring the alarm back at
         // once, and what it still sends is dropped.
         ws.serializeAttachment({ ...ws.deserializeAttachment(), role: 'closed' });
         await this.#drop(ws, POLICY, 'hello timeout');
+      });
+      for (const result of await Promise.allSettled(drops)) {
+        if (result.status === 'rejected') console.error('[room] closing a timed-out connection failed', result.reason?.message);
       }
       // Reactions first: a slow D1 write must not hold them back.
       await this.#flushReactions(now);
