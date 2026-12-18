@@ -1,0 +1,133 @@
+/*
+ * The public lobby: plain, in the greys and fonts of the leaderboard page. On wide screens the rooms
+ * are rows under column heads; below 40rem each room is a card with its own labels, so the page
+ * never scrolls sideways at 375 px. Each room is one link.
+ */
+:root {
+  --bar: #18191c;
+  --page: #f2f2f3;
+  --panel: #ffffff;
+  --text: #1d1e22;
+  --muted: #565961;
+  --line: #d9dade;
+  --control: #80838c;
+  --hover: #ececef;
+  --error: #b3261e;
+  --focus: #0b57a4;
+  --link: #0b57a4;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--text);
+  font-family: system-ui, "Microsoft JhengHei", "PingFang TC", "Noto Sans TC", sans-serif;
+  font-size: 16px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.bar { padding: 0 16px; background: var(--bar); color: #ffffff; }
+.bar h1 { margin: 0; font-size: 18px; line-height: 46px; }
+
+main { max-width: 56rem; margin: 0 auto; padding: 16px 12px 24px; }
+.lead { margin: 0 0 12px; }
+.message { margin: 4px 0; color: var(--muted); }
+.message.error { color: var(--error); font-weight: 600; }
+
+.failure { margin: 4px 0 12px; }
+button {
+  min-height: 36px;
+  padding: 2px 16px;
+  border: 1px solid var(--control);
+  border-radius: 3px;
+  background: var(--panel);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover { background: var(--hover); }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.rooms {
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+/* The heads and the rooms share fixed widths for the short columns, so they line up. */
+.head,
+.room {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1.5fr) 6.5em 4em 5.5em;
+  gap: 4px 12px;
+  padding: 10px 12px;
+}
+.head { border-bottom: 1px solid var(--line); color: var(--muted); font-size: 14px; }
+.list { margin: 0; padding: 0; list-style: none; }
+.list li + li { border-top: 1px solid var(--line); }
+
+.room {
+  position: relative;
+  align-items: baseline;
+  color: var(--text);
+  text-decoration: none;
+}
+.room:hover { background: var(--hover); }
+.room:focus-visible { outline-offset: -2px; }
+.server .value { color: var(--link); text-decoration: underline; text-underline-offset: 3px; }
+.progress,
+.viewers,
+.opened { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* Read out with each value; seen only on narrow screens. */
+.label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+footer { padding: 0 12px 32px; text-align: center; }
+footer nav { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 8px; }
+footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 8px;
+  color: var(--link);
+  text-underline-offset: 3px;
+}
+
+/* Narrow screens: one card per room, the server name on top and labelled values under it. */
+@media (max-width: 40rem) {
+  .rooms { border: 0; background: none; }
+  .head { display: none; }
+  .list { display: grid; gap: 10px; }
+  .list li + li { border-top: 0; }
+  .room {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px 10px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--panel);
+  }
+  .server,
+  .game { grid-column: 1 / -1; }
+  .server .value { font-size: 17px; font-weight: 600; }
+  .cell:not(.server) .label {
+    position: static;
+    display: block;
+    width: auto;
+    height: auto;
+    overflow: visible;
+    clip-path: none;
+    color: var(--muted);
+    font-size: 13px;
+  }
+}

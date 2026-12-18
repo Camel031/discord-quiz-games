@@ -5,8 +5,8 @@ import { devRecorder } from '../../worker/discord.js';
 import { GAME_KEYS, gameByKey } from '../../worker/games.js';
 import { setLeaderboard } from '../../worker/guilds.js';
 import {
-  CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, HOST_MESSAGE_LIMIT, LIFETIME_MS, MAX_VIEWERS_PER_ROOM,
-  PLAYER_MESSAGE_WINDOW_MS, REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
+  CLIENT_MESSAGE_LIMIT, HELLO_TIMEOUT_MS, HOST_COMMANDS_PER_SECOND, HOST_MESSAGE_LIMIT, LIFETIME_MS, LOBBY_HEARTBEAT_MS,
+  LOBBY_REFRESH_MS, MAX_VIEWERS_PER_ROOM, PLAYER_MESSAGE_WINDOW_MS, REACTION_BLOCK_MS, REACTION_BURST, RECONCILE_MS,
 } from '../../worker/limits.js';
 import { setProfile } from '../../worker/profiles.js';
 import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
@@ -22,15 +22,18 @@ const SECRET = /^[A-Za-z0-9_-]{43}$/;
 beforeAll(() => applySchema(env.DB));
 beforeEach(() => devRecorder.clear());
 
-/** Register a room in D1 and open its Durable Object; every test passes its own name. */
-async function openTestRoom(name, game = 'universities') {
+/**
+ * Register a room in D1 and open its Durable Object; every test passes its own name. extra goes
+ * to open as well (lobby, guildName).
+ */
+async function openTestRoom(name, game = 'universities', extra = {}) {
   const guildId = `guild-${name}`;
   const channelId = `channel-${name}`;
   const hostUserId = 'host-1';
   const now = Date.now();
   const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId, now });
   const stub = env.ROOM.getByName(roomName(guildId, channelId));
-  const openArgs = { code, guildId, channelId, hostUserId, game, now };
+  const openArgs = { code, guildId, channelId, hostUserId, game, now, ...extra };
   const { hostSecret } = await stub.open(openArgs);
   const chat = (messageId, content, authorId = 'u1', name = 'alice') =>
     stub.chatMessage({ messageId, guildId, channelId, authorId, name, content });
@@ -1441,6 +1444,195 @@ describe('room scores on the cross-server leaderboard', () => {
       expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
     } finally {
       await endForGood(stub);
+    }
+  });
+});
+
+// Every room here ends in a finally: this file's D1 is close to MAX_ROOMS_TOTAL open rooms.
+describe('room in the lobby', () => {
+  const LISTED = { lobby: true, guildName: 'Room Server' };
+  const lobbyRow = (code) =>
+    env.DB.prepare('SELECT guild_name, game, found, total, viewers, updated_at FROM lobby_rooms WHERE code = ?').bind(code).first();
+  const lobbyState = (stub) =>
+    runInDurableObject(stub, async (instance, state) => ({
+      lobbyAt: instance.meta.lobbyAt,
+      dirty: instance.lobbyDirty,
+      alarm: await state.storage.getAlarm(),
+    }));
+
+  /** Put the room's last lobby write a refresh and a second back, so a changed room writes at its next alarm. */
+  const lobbyDue = (stub) =>
+    runInDurableObject(stub, (instance, state) => {
+      instance.meta.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
+      saveRoom(state.storage.kv, { meta: instance.meta });
+    });
+
+  async function refreshLobby(stub) {
+    await lobbyDue(stub);
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
+  }
+
+  it('lobby rows follow the room', async () => {
+    const { stub, code, chat } = await openTestRoom('lobby-follow', 'universities', LISTED);
+    try {
+      // open writes the row at once.
+      expect(await lobbyRow(code)).toMatchObject({ guild_name: 'Room Server', game: 'universities', found: 0, total: 139, viewers: 0 });
+
+      await chat('m1', '臺大');
+      await refreshLobby(stub);
+      expect((await lobbyRow(code)).found).toBe(1);
+
+      // A change right after a write waits for the next refresh.
+      await chat('m2', '清大');
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await lobbyRow(code)).found).toBe(1);
+      // The alarm comes back by the refresh at the latest (the score flush may come first).
+      const { lobbyAt, dirty, alarm } = await lobbyState(stub);
+      expect(dirty).toBe(true);
+      expect(alarm).toBeLessThanOrEqual(lobbyAt + LOBBY_REFRESH_MS);
+      await refreshLobby(stub);
+      expect((await lobbyRow(code)).found).toBe(2);
+
+      const viewer = await connect(stub);
+      await hello(viewer, 'viewer');
+      await refreshLobby(stub);
+      expect((await lobbyRow(code)).viewers).toBe(1);
+
+      viewer.ws.close(1000, 'bye');
+      await closed(viewer);
+      await refreshLobby(stub);
+      expect((await lobbyRow(code)).viewers).toBe(0);
+
+      await stub.hostCommand({ action: 'switch', game: 'livehouses' });
+      await refreshLobby(stub);
+      const total = await runInDurableObject(stub, (instance) => instance.totals.livehouses);
+      expect(await lobbyRow(code)).toMatchObject({ game: 'livehouses', found: 0, total });
+    } finally {
+      await stub.end('host');
+    }
+    expect(await lobbyRow(code)).toBeNull();
+  });
+
+  it('a room off the lobby writes no row and has no lobby time in its alarm', async () => {
+    const { stub, code, chat } = await openTestRoom('lobby-unlisted');
+    try {
+      await chat('m1', '臺大');
+      // A lobby time in the past would bring the alarm back at once if it counted here.
+      await refreshLobby(stub);
+      expect(await lobbyRow(code)).toBeNull();
+      const { alarm, dueAt } = await runInDurableObject(stub, async (instance, state) => ({
+        alarm: await state.storage.getAlarm(),
+        dueAt: instance.scores.dueAt,
+      }));
+      expect(alarm).toBe(dueAt);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a failed lobby write is tried again a refresh later, not at once', async () => {
+    const guildId = 'guild-lobby-retry';
+    const channelId = 'channel-lobby-retry';
+    const now = Date.now();
+    const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId: 'host-1', now });
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    let realEnv = null;
+    await runInDurableObject(stub, (instance) => {
+      realEnv = instance.env;
+      const db = {
+        prepare: (sql) => {
+          if (sql.startsWith('INSERT INTO lobby_rooms')) throw new Error('D1 is down');
+          return realEnv.DB.prepare(sql);
+        },
+        batch: (statements) => realEnv.DB.batch(statements),
+      };
+      instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+    });
+    try {
+      // The open succeeds without its row (Ruling P-B5), and the next try is a refresh later, so the
+      // alarm cannot fire in a loop (Ruling P-B19).
+      const { hostSecret } = await stub.open({ code, guildId, channelId, hostUserId: 'host-1', game: 'universities', now, ...LISTED });
+      expect(hostSecret).toMatch(SECRET);
+      expect(await lobbyRow(code)).toBeNull();
+      expect(await lobbyState(stub)).toEqual({ lobbyAt: now, dirty: true, alarm: now + LOBBY_REFRESH_MS });
+
+      // A failed try from the alarm waits a refresh as well.
+      await lobbyDue(stub);
+      const before = Date.now();
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      const failed = await lobbyState(stub);
+      expect(failed.lobbyAt).toBeGreaterThanOrEqual(before);
+      expect(failed).toEqual({ lobbyAt: failed.lobbyAt, dirty: true, alarm: failed.lobbyAt + LOBBY_REFRESH_MS });
+      expect(await lobbyRow(code)).toBeNull();
+
+      // With D1 back the next try writes the row, and the room then waits a heartbeat.
+      await runInDurableObject(stub, (instance) => {
+        instance.env = realEnv;
+      });
+      await refreshLobby(stub);
+      expect(await lobbyRow(code)).toMatchObject({ found: 0, viewers: 0 });
+      const written = await lobbyState(stub);
+      expect(written).toEqual({ lobbyAt: written.lobbyAt, dirty: false, alarm: written.lobbyAt + LOBBY_HEARTBEAT_MS });
+    } finally {
+      await runInDurableObject(stub, (instance) => {
+        if (realEnv !== null) instance.env = realEnv;
+      });
+      await stub.end('host');
+    }
+  });
+
+  it('an end during a lobby write leaves no row behind', async () => {
+    const { stub, code } = await openTestRoom('lobby-end-race', 'universities', LISTED);
+    try {
+      await runInDurableObject(stub, async (instance) => {
+        let atGate;
+        const reached = new Promise((resolve) => {
+          atGate = resolve;
+        });
+        let openGate;
+        const gate = new Promise((resolve) => {
+          openGate = resolve;
+        });
+        let deleting;
+        const deleteSent = new Promise((resolve) => {
+          deleting = resolve;
+        });
+        const realEnv = instance.env;
+        const db = {
+          prepare(sql) {
+            const statement = realEnv.DB.prepare(sql);
+            if (sql.startsWith('DELETE FROM lobby_rooms')) deleting();
+            if (!sql.startsWith('INSERT INTO lobby_rooms')) return statement;
+            return {
+              bind: (...args) => ({
+                run: async () => {
+                  atGate();
+                  await gate;
+                  return statement.bind(...args).run();
+                },
+              }),
+            };
+          },
+          batch: (statements) => realEnv.DB.batch(statements),
+        };
+        instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+        instance.meta.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
+        instance.lobbyDirty = true;
+        const writing = instance.alarm();
+        // An alarm that writes no lobby row never reaches the gate; the checks below then fail.
+        await Promise.race([reached, writing]);
+        const ending = instance.end('host');
+        // Give the end the time to take the row out; it must wait for the write instead.
+        await Promise.race([deleteSent, new Promise((resolve) => setTimeout(resolve, 200))]);
+        openGate();
+        await writing;
+        await ending;
+      });
+      expect((await stub.info()).open).toBe(false);
+      expect(await lobbyRow(code)).toBeNull();
+    } finally {
+      await evictDurableObject(stub);
+      await stub.end('host');
     }
   });
 });

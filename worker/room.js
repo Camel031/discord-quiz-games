@@ -17,6 +17,8 @@ import {
   HOST_MESSAGE_LIMIT,
   IDLE_MS,
   LIFETIME_MS,
+  LOBBY_HEARTBEAT_MS,
+  LOBBY_REFRESH_MS,
   MAX_VIEWERS_PER_ROOM,
   PLAYER_MESSAGE_LIMIT,
   PLAYER_MESSAGE_WINDOW_MS,
@@ -25,6 +27,7 @@ import {
   RECONCILE_MS,
   RESYNC_MIN_MS,
 } from './limits.js';
+import { deleteLobbyRoom, upsertLobbyRoom } from './lobby.js';
 import { getPublicUserIds } from './profiles.js';
 import { parseClientMessage, snapshotMessage } from './protocol.js';
 import { createWindowLimiter } from './ratelimit.js';
@@ -62,6 +65,8 @@ const SCORE_WRITE_ACTIONS = ['switch', 'finish'];
 const END_FLUSH_ATTEMPTS = 3;
 // Recorder calls whose first argument is a channel ID.
 const CHANNEL_METHODS = ['addReaction', 'postMessage'];
+// Room events that change what a listed room's lobby row shows (the current game and its progress).
+const LOBBY_EVENTS = ['found', 'switch', 'reset'];
 
 // Discord 403 codes meaning the bot itself may not react in the channel (50001 Missing Access,
 // 50013 Missing Permissions); other 403s, such as 90001 (an author blocked the bot), are per message.
@@ -120,6 +125,7 @@ export class RoomDO extends DurableObject {
     this.released = new Set(); // ids of the connections the counter no longer counts
     this.ending = null; // the end() in progress, if any
     this.scoreWrite = null; // the score write in progress, if any; it resolves to its error or null
+    this.lobbyWrite = null; // the lobby row write in progress, if any; it never rejects
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair(PING, PONG));
     ctx.blockConcurrencyWhile(async () => this.#load());
   }
@@ -139,6 +145,10 @@ export class RoomDO extends DurableObject {
     if (this.scores.inflight !== null && this.scores.retryAt === null) this.scores.retryAt = Date.now();
     this.room = null; // non-null exactly while the room is open
     this.visibleImages = new Set(); // festival item IDs whose image may be served
+    // Whether a listed room's lobby row is out of date; in memory only. A room that starts again
+    // (after hibernation or an eviction) cannot tell what changed since its last write, so it counts
+    // as changed and writes a refresh after that write.
+    this.lobbyDirty = true;
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
       this.room = this.#buildRoom(record.room.current);
       this.room.restore(record.room);
@@ -176,11 +186,78 @@ export class RoomDO extends DurableObject {
       else if (event.kind === 'reset') this.visibleImages.clear();
     }
     if (event.kind === 'reset') this.announced = this.announced.filter((key) => key !== event.game);
+    if (LOBBY_EVENTS.includes(event.kind)) this.lobbyDirty = true;
     this.#broadcast(event);
   }
 
   #isOpen() {
     return this.room !== null;
+  }
+
+  // Listed in the public lobby: only an open room writes its row (Ruling P-B5).
+  #listed() {
+    return this.#isOpen() && this.meta.lobby === true;
+  }
+
+  // When a listed room writes its lobby row next: a refresh after the last write once something
+  // changed, a heartbeat after it otherwise.
+  #lobbyDueAt() {
+    const last = this.meta.lobbyAt ?? this.meta.createdAt;
+    return last + (this.lobbyDirty ? LOBBY_REFRESH_MS : LOBBY_HEARTBEAT_MS);
+  }
+
+  // The lobby row as the room is now: its current game, that game's progress and the viewers.
+  #lobbyRow(now) {
+    const { code, guildId, guildName, createdAt } = this.meta;
+    const game = this.room.current;
+    return {
+      code,
+      guildId,
+      guildName,
+      game,
+      found: this.#foundCounts()[game],
+      total: this.totals[game],
+      viewers: this.#sockets(['viewer']).length,
+      createdAt,
+      updatedAt: now,
+    };
+  }
+
+  /**
+   * Write the room's lobby row. The change flag is cleared before the write, so a change during it
+   * brings the next one; a failure is logged and sets the flag again. Either way lobbyAt becomes
+   * now, so the next try is a refresh later and the alarm never fires in a loop (Ruling P-B19).
+   */
+  async #writeLobby(now) {
+    const meta = this.meta;
+    const row = this.#lobbyRow(now);
+    this.lobbyDirty = false;
+    const write = upsertLobbyRoom(this.env.DB, row).then(
+      () => true,
+      (err) => {
+        console.error('[room] writing the lobby row failed; it is tried again later', err.message);
+        return false;
+      },
+    );
+    this.lobbyWrite = write;
+    const written = await write;
+    if (this.lobbyWrite === write) this.lobbyWrite = null;
+    // The room ended meanwhile; its end took the row out after this write (#finish).
+    if (this.meta !== meta) return;
+    if (!written) this.lobbyDirty = true;
+    meta.lobbyAt = now;
+    this.#save(['meta']);
+  }
+
+  // A viewer came or went: a listed room writes its row a refresh after its last write.
+  async #viewersChanged() {
+    if (!this.#listed()) return;
+    this.lobbyDirty = true;
+    await this.#scheduleAlarm(Date.now());
+  }
+
+  async #socketGone(ws) {
+    if (ws.deserializeAttachment()?.role === 'viewer') await this.#viewersChanged();
   }
 
   // Everyone was told the room ended (endingAt is stored), but closing it in D1 or storage failed.
@@ -229,8 +306,9 @@ export class RoomDO extends DurableObject {
   }
 
   // The alarm wakes the room at the earliest of its lifetime end, its idle end, its next check,
-  // the next reaction, the next score write and the next hello deadline. A room that is ending
-  // has only its next try at the end left, which #endFailed sets.
+  // the next reaction, the next score write, the next hello deadline and, for a listed room, its
+  // next lobby write. A room that is ending has only its next try at the end left, which
+  // #endFailed sets.
   async #scheduleAlarm(now) {
     if (!this.#isOpen()) return;
     const times = [
@@ -246,6 +324,7 @@ export class RoomDO extends DurableObject {
     }
     const flushAt = nextFlushAt(this.scores);
     if (flushAt !== null) times.push(flushAt);
+    if (this.#listed()) times.push(this.#lobbyDueAt());
     await this.ctx.storage.setAlarm(Math.min(...times));
   }
 
@@ -447,6 +526,7 @@ export class RoomDO extends DurableObject {
   async #drop(ws, code, reason) {
     closeSocket(ws, code, reason);
     await this.#release(ws, { store: true });
+    await this.#socketGone(ws);
   }
 
   // Forget the message windows of players and connections that have passed, and the releases of
@@ -485,9 +565,17 @@ export class RoomDO extends DurableObject {
     if (orphaned) await this.#endFromAlarm('orphaned');
   }
 
-  async open({ code, guildId, channelId, hostUserId, game, now }) {
+  /**
+   * Open a room in this channel. With lobby true (the server's lobby is on and it is not blocked)
+   * the room is listed under guildName and writes its lobby row at once; a failure of that write
+   * is logged and the alarm tries again, the open still succeeds (Ruling P-B5).
+   */
+  async open({ code, guildId, channelId, hostUserId, game, now, lobby = false, guildName = null }) {
     const current = game ?? GAME_KEYS[0];
     if (!gameByKey(current)) throw new Error(`unknown game: ${current}`);
+    const listed = lobby === true;
+    // lobby_rooms needs a name: checked before anything changes.
+    if (listed && (typeof guildName !== 'string' || guildName.length === 0)) throw new Error('a listed room needs the server name');
     const hostSecret = newHostSecret();
     const hostHash = await hashSecret(hostSecret);
     if (this.room !== null) throw new Error('room is already open');
@@ -501,9 +589,10 @@ export class RoomDO extends DurableObject {
       await this.ctx.storage.deleteAll();
       if (this.room !== null) throw new Error('room is already open');
     }
+    // lobbyAt is the time of the last lobby write (also a failed one).
     this.meta = {
       code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now, checkedAt: now,
-      endingAt: null, endedAt: null, endReason: null,
+      endingAt: null, endedAt: null, endReason: null, lobby: listed, guildName: listed ? guildName : null, lobbyAt: null,
     };
     this.tally = {};
     this.recent = [];
@@ -515,6 +604,7 @@ export class RoomDO extends DurableObject {
     this.visibleImages = new Set();
     this.room = this.#buildRoom(current);
     this.#save([...OPEN_PARTS, 'global']);
+    if (listed) await this.#writeLobby(now);
     await this.#scheduleAlarm(now);
     return { hostSecret };
   }
@@ -561,11 +651,18 @@ export class RoomDO extends DurableObject {
     return this.#runCommand(cmd);
   }
 
-  /** Whether this room may be listed in the public lobby; rooms stored before 3b have no flag (false). */
+  /**
+   * Whether this room may be listed in the public lobby; rooms stored before 3b have no flag (false).
+   * Off also takes its row out, after a lobby write in progress, which would put it back.
+   */
   async setLobby(on) {
     if (!this.#isOpen()) return;
     this.meta.lobby = on === true;
     this.#save(['meta']);
+    if (this.meta.lobby) return;
+    const { code } = this.meta;
+    await this.lobbyWrite;
+    await deleteLobbyRoom(this.env.DB, code);
   }
 
   async rotateHostSecret() {
@@ -664,9 +761,13 @@ export class RoomDO extends DurableObject {
     }
   }
 
-  // A retry after a failure only redoes the score, D1 and storage steps; the announcement runs once.
+  // A retry after a failure only redoes the lobby, score, D1 and storage steps; the announcement
+  // runs once. The room leaves the lobby first, after a lobby write still in progress (it would put
+  // the row back), and before closeRoom.
   async #finish(reason) {
     if (this.#isOpen()) await this.#announceEnd(reason);
+    await this.lobbyWrite;
+    await deleteLobbyRoom(this.env.DB, this.meta.code);
     await this.#writeLastScores();
     await closeRoom(this.env.DB, this.meta.code, this.meta.endingAt);
     await this.#gatewayCall(this.meta.guildId, 'unregister', this.meta.guildId, this.meta.channelId);
@@ -794,6 +895,7 @@ export class RoomDO extends DurableObject {
       }
       const flushAt = nextFlushAt(this.scores);
       if (flushAt !== null && flushAt <= now) await this.#flushScores(now);
+      if (this.#listed() && now >= this.#lobbyDueAt()) await this.#writeLobby(now);
       await this.#scheduleAlarm(now);
     }
   }
@@ -865,11 +967,13 @@ export class RoomDO extends DurableObject {
     // Answer the browser's close frame; this runtime does not do it by itself.
     if (ws.readyState !== WebSocket.CLOSED) closeSocket(ws, 1000, 'closed');
     await this.#release(ws);
+    await this.#socketGone(ws);
   }
 
   async webSocketError(ws, error) {
     console.error('[room] socket error', error);
     await this.#release(ws);
+    await this.#socketGone(ws);
   }
 
   async #hello(ws, msg) {
@@ -879,7 +983,9 @@ export class RoomDO extends DurableObject {
     }
     if (!this.#isOpen()) return this.#drop(ws, ROOM_GONE, 'room ended');
     ws.serializeAttachment({ ...ws.deserializeAttachment(), role: msg.role, resyncAt: 0 });
-    return sendJson(ws, snapshotMessage(this.room, this.meta, Date.now()));
+    sendJson(ws, snapshotMessage(this.room, this.meta, Date.now()));
+    if (msg.role === 'viewer') await this.#viewersChanged();
+    return undefined;
   }
 
   #resync(ws, attachment) {

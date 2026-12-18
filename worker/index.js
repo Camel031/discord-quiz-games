@@ -1,7 +1,9 @@
 import { handleAdmin, isAdminPath, isAdminSpelling, missingPage } from './admin.js';
 import { CLIENT_HEADER, clientKey } from './clientkey.js';
+import { getDiscord } from './discord.js';
 import { handleInteraction } from './interactions.js';
 import { cachedLeaderboard } from './leaderboard.js';
+import { cachedLobby, lobbyListing } from './lobby.js';
 import { purgeExpired } from './privacy.js';
 import { closeRoom, findOpenRoom, openRoom, roomName } from './registry.js';
 
@@ -21,6 +23,7 @@ const ROOM_PAGE = /^\/r\/([^/]+)$/;
 const ROOM_SOCKET = /^\/ws\/([^/]+)$/;
 const FESTIVAL_IMAGE = /^\/festivals\/img\/([A-Za-z0-9-]+)\.webp$/;
 const API_LEADERBOARD = '/api/leaderboard';
+const API_LOBBY = '/api/lobby';
 const DEV_ROOMS = /^\/dev\/rooms$/;
 const DEV_ROOM_MESSAGES = /^\/dev\/rooms\/([^/]+)\/messages$/;
 const DEV_ROOM_DISCORD = /^\/dev\/rooms\/([^/]+)\/discord$/;
@@ -131,8 +134,10 @@ async function devRoutes(request, env) {
     const { code } = opened;
     let hostSecret;
     try {
+      // Listed in the lobby by the same rules as /start (the local D1's guild_settings and block list).
+      const listing = await lobbyListing(env.DB, getDiscord(env), guildId, Date.now());
       ({ hostSecret } = await env.ROOM.getByName(roomName(guildId, channelId)).open({
-        code, guildId, channelId, hostUserId, game, now,
+        code, guildId, channelId, hostUserId, game, now, ...listing,
       }));
     } catch (err) {
       // No room stands behind the D1 row, so free the channel before answering (as /start does).
@@ -170,6 +175,18 @@ async function leaderboard(env) {
   }
 }
 
+// The public lobby: the listed rooms of servers that turned the lobby on, without any Discord ID.
+async function lobby(env) {
+  try {
+    const res = Response.json(await cachedLobby(env.DB, Date.now()));
+    res.headers.set('Cache-Control', 'no-store');
+    return res;
+  } catch (err) {
+    console.error(`lobby failed: ${err?.message ?? err}`);
+    return json({ error: 'The lobby could not be read.' }, 500);
+  }
+}
+
 async function route(request, env, ctx) {
   const { pathname } = new URL(request.url);
   // Before any other route, for every method: nothing of the admin page without the owner's token.
@@ -184,6 +201,7 @@ async function route(request, env, ctx) {
     if (image) return festivalImage(request, env, image[1]);
   }
   if (pathname === API_LEADERBOARD && request.method === 'GET') return leaderboard(env);
+  if (pathname === API_LOBBY && request.method === 'GET') return lobby(env);
   if (pathname === '/interactions') {
     return request.method === 'POST' ? handleInteraction(request, env, ctx) : new Response('Method not allowed', { status: 405, headers: { Allow: 'POST' } });
   }

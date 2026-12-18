@@ -5,6 +5,7 @@ import { GAMES, gameByKey } from './games.js';
 import { canHost, getGuildSettings } from './guilds.js';
 import { profileCommand, profileVisibilityCommand, settingsCommand } from './guildcommands.js';
 import { ORPHAN_GRACE_MS } from './limits.js';
+import { lobbyListing } from './lobby.js';
 import { closeRoom, findOpenRoom, findOpenRoomInChannel, listOpenRooms, openRoom, roomName } from './registry.js';
 import { NEED_MANAGE_SERVER, canReset, rankCommand, resetCommand } from './scorecommands.js';
 import { verifyDiscordRequest } from './verify.js';
@@ -22,6 +23,8 @@ const USER_BLOCKED = 'You cannot host quiz rooms.';
 const GUILD_BLOCKED = 'This server cannot open quiz rooms.';
 const NO_ROOM = 'There is no room in this channel.';
 const FAILED = 'Something went wrong. Please try again.';
+// The last line of the opening post of a room listed in the public lobby (design 5.3 and section 12).
+const LOBBY_NOTE = 'This room is listed in the public lobby, so your nickname will appear on a public web page.';
 
 const reply = (content) =>
   Response.json({ type: MESSAGE, data: { content, flags: EPHEMERAL, allowed_mentions: NO_MENTIONS } });
@@ -109,9 +112,12 @@ async function startRoom({ env, discord, interaction, origin, hostUserId }) {
 
   const { code } = opened;
   let hostSecret;
+  let listing;
   try {
+    // { lobby: true, guildName } when the server's lobby is on and the server is not blocked.
+    listing = await lobbyListing(env.DB, discord, guildId, Date.now());
     ({ hostSecret } = await stub.open({
-      code, guildId, channelId, hostUserId, game: game.key, now,
+      code, guildId, channelId, hostUserId, game: game.key, now, ...listing,
     }));
   } catch (err) {
     // No room stands behind the D1 row, so free the channel before reporting.
@@ -119,7 +125,9 @@ async function startRoom({ env, discord, interaction, origin, hostUserId }) {
     throw err;
   }
   const url = viewerUrl(origin, code);
-  await discord.postMessage(channelId, `Quiz room open: ${game.title}\nWatch: ${url}\nType your answers in this channel.`);
+  const lines = [`Quiz room open: ${game.title}`, `Watch: ${url}`, 'Type your answers in this channel.'];
+  if (listing.lobby) lines.push(LOBBY_NOTE);
+  await discord.postMessage(channelId, lines.join('\n'));
   await discord.editOriginal(token, {
     content: `Host link (keep it private): ${url}#host=${hostSecret}\nUse /host to get a new link.`,
   });

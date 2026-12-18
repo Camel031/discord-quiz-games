@@ -37,6 +37,14 @@ export const ALARM_RETRY_MAX_MS = 30 * 60_000;
 export const RANK_SIZE = 10;
 // The cross-server leaderboard (/api/leaderboard) is read from D1 at most this often per Worker isolate.
 export const LEADERBOARD_CACHE_MS = 60_000;
+// The public lobby (design 5.3). A listed room writes its row this long after its last write once
+// something changed, and after the heartbeat when nothing did; a row not written for the stale time
+// is not shown (its room stopped without taking it out). /api/lobby is read from D1 at most once
+// per cache time per Worker isolate.
+export const LOBBY_REFRESH_MS = 30_000;
+export const LOBBY_HEARTBEAT_MS = 2 * 60 * 1000;
+export const LOBBY_STALE_MS = 5 * 60 * 1000;
+export const LOBBY_CACHE_MS = 15_000;
 // How often a Gateway checks its channels against their rooms, and a room checks itself
 // against D1 and the Gateway.
 export const RECONCILE_MS = 5 * 60 * 1000;

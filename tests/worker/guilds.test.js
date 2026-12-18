@@ -119,10 +119,9 @@ describe('/settings lobby and leaderboard', () => {
     await interact(command('start', { guildId, channelId: 'c-lobby-off' }));
     const [{ code }] = await roomRows(guildId);
     const stub = env.ROOM.getByName(roomName(guildId, 'c-lobby-off'));
-    await runInDurableObject(stub, (instance) => {
-      instance.meta.lobby = true;
-    });
-    await addLobbyRow(code, guildId);
+    // /start listed the room, which wrote its row at once.
+    expect(await runInDurableObject(stub, (instance) => instance.meta.lobby)).toBe(true);
+    expect(await lobbyRows(guildId)).toEqual([{ code }]);
     await addLobbyRow('other-code', 'g-lobby-other');
 
     const json = await (await toggle(guildId, 'lobby', false)).json();

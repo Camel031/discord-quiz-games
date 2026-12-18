@@ -83,8 +83,9 @@ async function lobbyOn({ env, discord, guildId, origin }) {
   return `Rooms opened from now on are listed in the public lobby at ${origin}/lobby/. Players' nicknames will be shown there.`;
 }
 
-// The settings and the lobby rows go first, so a room that cannot be told is still unlisted
-// by the next lobby write; each room that fails is logged and the reply says it may linger.
+// The setting and the lobby rows go first. The lobby lists only servers whose lobby is on
+// (listLobbyRooms, Ruling P-B9), so a room that cannot be told stays unlisted, also after it
+// writes its row again; each room that fails is logged and the reply says it may linger.
 async function lobbyOff(env, guildId) {
   await setLobbySetting(env.DB, guildId, false, undefined, Date.now());
   await deleteLobbyRoomsOfGuild(env.DB, guildId);
