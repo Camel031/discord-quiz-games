@@ -8,7 +8,6 @@ import { getGuildSettings } from '../../worker/guilds.js';
 import { LOBBY_REFRESH_MS } from '../../worker/limits.js';
 import { cachedLobby, listLobbyRooms, resetLobbyCache } from '../../worker/lobby.js';
 import { roomName } from '../../worker/registry.js';
-import { saveRoom } from '../../worker/roomstore.js';
 import { applySchema } from './helpers.js';
 import { ORIGIN, command, interact, setupInteractions } from './interact.js';
 
@@ -62,9 +61,8 @@ async function start(guildId, channelId) {
 async function answerAndRefresh(stub, guildId, channelId) {
   const answer = { messageId: crypto.randomUUID(), guildId, channelId, authorId: 'player-1', name: 'pat', content: '臺大' };
   expect((await stub.chatMessage(answer)).statuses).toEqual(['correct']);
-  await runInDurableObject(stub, (instance, state) => {
-    instance.meta.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
-    saveRoom(state.storage.kv, { meta: instance.meta });
+  await runInDurableObject(stub, (instance) => {
+    instance.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
   });
   expect(await runDurableObjectAlarm(stub)).toBe(true);
 }

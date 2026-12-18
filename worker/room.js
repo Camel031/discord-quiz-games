@@ -145,9 +145,11 @@ export class RoomDO extends DurableObject {
     if (this.scores.inflight !== null && this.scores.retryAt === null) this.scores.retryAt = Date.now();
     this.room = null; // non-null exactly while the room is open
     this.visibleImages = new Set(); // festival item IDs whose image may be served
-    // Whether a listed room's lobby row is out of date; in memory only. A room that starts again
-    // (after hibernation or an eviction) cannot tell what changed since its last write, so it counts
-    // as changed and writes a refresh after that write.
+    // A listed room's last lobby write (also a failed one) and whether its row is out of date; both
+    // in memory only, so a lobby write stores nothing but the next alarm (Ruling P-B27). A room that
+    // starts again (after hibernation or an eviction) cannot tell what changed or when it last wrote,
+    // so it counts as changed since its opening and writes at its next alarm.
+    this.lobbyAt = null;
     this.lobbyDirty = true;
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
       this.room = this.#buildRoom(record.room.current);
@@ -200,9 +202,10 @@ export class RoomDO extends DurableObject {
   }
 
   // When a listed room writes its lobby row next: a refresh after the last write once something
-  // changed, a heartbeat after it otherwise.
+  // changed, a heartbeat after it otherwise; counted from the opening while there is no write since
+  // the room started.
   #lobbyDueAt() {
-    const last = this.meta.lobbyAt ?? this.meta.createdAt;
+    const last = this.lobbyAt ?? this.meta.createdAt;
     return last + (this.lobbyDirty ? LOBBY_REFRESH_MS : LOBBY_HEARTBEAT_MS);
   }
 
@@ -227,6 +230,7 @@ export class RoomDO extends DurableObject {
    * Write the room's lobby row. The change flag is cleared before the write, so a change during it
    * brings the next one; a failure is logged and sets the flag again. Either way lobbyAt becomes
    * now, so the next try is a refresh later and the alarm never fires in a loop (Ruling P-B19).
+   * Nothing is stored: lobbyAt is kept in memory (Ruling P-B27).
    */
   async #writeLobby(now) {
     const meta = this.meta;
@@ -245,8 +249,7 @@ export class RoomDO extends DurableObject {
     // The room ended meanwhile; its end took the row out after this write (#finish).
     if (this.meta !== meta) return;
     if (!written) this.lobbyDirty = true;
-    meta.lobbyAt = now;
-    this.#save(['meta']);
+    this.lobbyAt = now;
   }
 
   // A viewer came or went: a listed room writes its row a refresh after its last write.
@@ -589,10 +592,9 @@ export class RoomDO extends DurableObject {
       await this.ctx.storage.deleteAll();
       if (this.room !== null) throw new Error('room is already open');
     }
-    // lobbyAt is the time of the last lobby write (also a failed one).
     this.meta = {
       code, guildId, channelId, hostUserId, hostHash, createdAt: now, lastActivityAt: now, checkedAt: now,
-      endingAt: null, endedAt: null, endReason: null, lobby: listed, guildName: listed ? guildName : null, lobbyAt: null,
+      endingAt: null, endedAt: null, endReason: null, lobby: listed, guildName: listed ? guildName : null,
     };
     this.tally = {};
     this.recent = [];
@@ -602,10 +604,18 @@ export class RoomDO extends DurableObject {
     this.global = newGlobalState();
     this.summary = null;
     this.visibleImages = new Set();
+    this.lobbyAt = null;
+    this.lobbyDirty = true;
     this.room = this.#buildRoom(current);
     this.#save([...OPEN_PARTS, 'global']);
-    if (listed) await this.#writeLobby(now);
+    // The alarm is stored together with the open room, before any D1 call: an object reset during
+    // the lobby write must not leave an open room without an alarm. After the write it is set again
+    // from the write's result (a heartbeat, or a refresh after a failure).
     await this.#scheduleAlarm(now);
+    if (listed) {
+      await this.#writeLobby(now);
+      await this.#scheduleAlarm(now);
+    }
     return { hostSecret };
   }
 

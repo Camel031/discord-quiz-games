@@ -10,7 +10,7 @@ import {
 } from '../../worker/limits.js';
 import { setProfile } from '../../worker/profiles.js';
 import { closeRoom, openRoom, roomName } from '../../worker/registry.js';
-import { saveRoom } from '../../worker/roomstore.js';
+import { loadRoom, saveRoom } from '../../worker/roomstore.js';
 import { takeBatch } from '../../worker/scorebuffer.js';
 import { applyScoreBatch, topScores } from '../../worker/scores.js';
 import { FINAL_STANDINGS } from '../../worker/texts.js';
@@ -1455,16 +1455,15 @@ describe('room in the lobby', () => {
     env.DB.prepare('SELECT guild_name, game, found, total, viewers, updated_at FROM lobby_rooms WHERE code = ?').bind(code).first();
   const lobbyState = (stub) =>
     runInDurableObject(stub, async (instance, state) => ({
-      lobbyAt: instance.meta.lobbyAt,
+      lobbyAt: instance.lobbyAt,
       dirty: instance.lobbyDirty,
       alarm: await state.storage.getAlarm(),
     }));
 
   /** Put the room's last lobby write a refresh and a second back, so a changed room writes at its next alarm. */
   const lobbyDue = (stub) =>
-    runInDurableObject(stub, (instance, state) => {
-      instance.meta.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
-      saveRoom(state.storage.kv, { meta: instance.meta });
+    runInDurableObject(stub, (instance) => {
+      instance.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
     });
 
   async function refreshLobby(stub) {
@@ -1581,6 +1580,91 @@ describe('room in the lobby', () => {
     }
   });
 
+  it('the alarm is set before the first lobby write', async () => {
+    const guildId = 'guild-lobby-gate';
+    const channelId = 'channel-lobby-gate';
+    const now = Date.now();
+    const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId: 'host-1', now });
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    try {
+      const heldAlarm = await runInDurableObject(stub, async (instance, state) => {
+        let atGate;
+        const reached = new Promise((resolve) => {
+          atGate = resolve;
+        });
+        let openGate;
+        const gate = new Promise((resolve) => {
+          openGate = resolve;
+        });
+        const realEnv = instance.env;
+        const db = {
+          prepare(sql) {
+            const statement = realEnv.DB.prepare(sql);
+            if (!sql.startsWith('INSERT INTO lobby_rooms')) return statement;
+            return {
+              bind: (...args) => ({
+                run: async () => {
+                  atGate();
+                  await gate;
+                  return statement.bind(...args).run();
+                },
+              }),
+            };
+          },
+          batch: (statements) => realEnv.DB.batch(statements),
+        };
+        instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+        try {
+          const opening = instance.open({ code, guildId, channelId, hostUserId: 'host-1', game: 'universities', now, ...LISTED });
+          // The open waits at its first lobby write. An object reset now (a deploy) keeps the stored
+          // open room, so its alarm must already be stored with it.
+          expect(await Promise.race([reached.then(() => 'gate'), opening.then(() => 'done')])).toBe('gate');
+          const alarm = await state.storage.getAlarm();
+          openGate();
+          await opening;
+          return alarm;
+        } finally {
+          openGate();
+          instance.env = realEnv;
+        }
+      });
+      expect(heldAlarm).toBe(now + LOBBY_REFRESH_MS);
+      // After the write the alarm is set again from its result: a heartbeat later.
+      expect(await lobbyRow(code)).toMatchObject({ found: 0, viewers: 0 });
+      expect(await lobbyState(stub)).toEqual({ lobbyAt: now, dirty: false, alarm: now + LOBBY_HEARTBEAT_MS });
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a lobby write stores nothing in the room but its next alarm', async () => {
+    const { stub, code } = await openTestRoom('lobby-no-store', 'universities', LISTED);
+    try {
+      const before = Date.now();
+      const { puts, alarms } = await runInDurableObject(stub, async (instance, state) => {
+        instance.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
+        instance.lobbyDirty = true;
+        const put = vi.spyOn(state.storage.kv, 'put');
+        const setAlarm = vi.spyOn(state.storage, 'setAlarm');
+        try {
+          await instance.alarm();
+          return { puts: put.mock.calls.map(([key]) => key), alarms: setAlarm.mock.calls.length };
+        } finally {
+          put.mockRestore();
+          setAlarm.mockRestore();
+        }
+      });
+      // One D1 row and one setAlarm; lobbyAt stays in memory (Ruling P-B27).
+      expect((await lobbyRow(code)).updated_at).toBeGreaterThanOrEqual(before);
+      expect(puts).toEqual([]);
+      expect(alarms).toBe(1);
+      const stored = await runInDurableObject(stub, (instance, state) => loadRoom(state.storage.kv).meta);
+      expect(stored).not.toHaveProperty('lobbyAt');
+    } finally {
+      await stub.end('host');
+    }
+  });
+
   it('an end during a lobby write leaves no row behind', async () => {
     const { stub, code } = await openTestRoom('lobby-end-race', 'universities', LISTED);
     try {
@@ -1616,7 +1700,7 @@ describe('room in the lobby', () => {
           batch: (statements) => realEnv.DB.batch(statements),
         };
         instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
-        instance.meta.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
+        instance.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
         instance.lobbyDirty = true;
         const writing = instance.alarm();
         // An alarm that writes no lobby row never reaches the gate; the checks below then fail.
