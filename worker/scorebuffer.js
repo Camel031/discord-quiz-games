@@ -21,18 +21,24 @@ export function recordPending(buffer, game, userId, name, result, now) {
   buffer.dueAt ??= now + SCORE_FLUSH_MS;
 }
 
+// A batch with no player in its games and no leaderboard row has nothing to write.
+function isEmptyBatch(games, globalRows = []) {
+  return isEmptyTally(games) && globalRows.length === 0;
+}
+
 /**
  * The batch to write: the inflight one as it was taken, else pending made inflight under a new seq
- * with the fields of extra; null when nothing waits.
+ * with the fields of extra; null when nothing waits. Leaderboard rows (extra.globalRows) make a
+ * batch even when nothing is pending; its games are empty then.
  */
 export function takeBatch(buffer, extra = {}) {
   if (buffer.inflight !== null) return buffer.inflight;
   const games = buffer.pending;
   buffer.pending = {};
   buffer.dueAt = null;
-  // Only empty games (left by dropScores) or nothing at all: nothing is due, and a write that
-  // failed before it took a batch has nothing left to retry.
-  if (isEmptyTally(games)) {
+  // No player (games emptied by dropScores, or none at all) and no leaderboard row: nothing is
+  // due, and a write that failed before it took a batch has nothing left to retry.
+  if (isEmptyBatch(games, extra.globalRows)) {
     buffer.retryAt = null;
     return null;
   }
@@ -57,8 +63,8 @@ export function batchFailed(buffer, now) {
 
 /**
  * Forget a game, a player or both (dropFromTally's options) in pending and in the inflight batch,
- * whose leaderboard rows go the same way. An inflight batch left with no player is dropped, and
- * its seq is never used again.
+ * whose leaderboard rows go the same way. An inflight batch left with no player and no row is
+ * dropped, and its seq is never used again.
  */
 export function dropScores(buffer, { game = null, userId = null } = {}) {
   dropFromTally(buffer.pending, { game, userId });
@@ -75,7 +81,7 @@ export function dropScores(buffer, { game = null, userId = null } = {}) {
       (row) => (game !== null && row.game !== game) || (userId !== null && row.userId !== userId),
     );
   }
-  if (isEmptyTally(buffer.inflight.games)) {
+  if (isEmptyBatch(buffer.inflight.games, buffer.inflight.globalRows)) {
     buffer.inflight = null;
     buffer.retryAt = null; // nothing is left to retry
   }

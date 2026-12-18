@@ -41,19 +41,41 @@ export function scoreCopy(tally) {
 }
 
 /**
+ * The players whose points in tally are past credited: the ones a batch has to look up. None below
+ * GLOBAL_MIN_PLAYERS, where nothing is credited yet.
+ */
+export function uncreditedPlayers(state, tally) {
+  const userIds = new Set();
+  if (!qualifies(state)) return userIds;
+  for (const [game, players] of Object.entries(tally)) {
+    for (const [userId, { points }] of Object.entries(players)) {
+      if (points > (state.credited[game]?.[userId]?.points ?? 0)) userIds.add(userId);
+    }
+  }
+  return userIds;
+}
+
+/**
  * The leaderboard rows the tally adds since the last call, and the credited to store with them.
  * Each row is { userId, game, points, correct }: the player's growth past credited, given only
  * when it has points, the server has the leaderboard on (eligible) and the player is in publicIds.
- * Every other player's growth is passed over all the same, so it never counts later. Below
- * GLOBAL_MIN_PLAYERS nothing is passed over and credited comes back as it was. The state is not changed.
+ * The growth of every other player in readIds (whose public status was read) is passed over all
+ * the same, so it never counts later; a player not in readIds keeps their credited for a later call.
+ * Below GLOBAL_MIN_PLAYERS nothing is passed over and credited comes back as it was. The state is
+ * not changed.
  */
-export function globalRows({ state, tally, eligible, publicIds }) {
+export function globalRows({ state, tally, eligible, readIds, publicIds }) {
   if (!qualifies(state)) return { rows: [], credited: state.credited };
   const rows = [];
   const credited = {};
   for (const [game, players] of Object.entries(tally)) {
     for (const [userId, { points, correct }] of Object.entries(players)) {
-      const before = state.credited[game]?.[userId] ?? { points: 0, correct: 0 };
+      const stored = state.credited[game]?.[userId];
+      if (!readIds.has(userId)) {
+        if (stored !== undefined) (credited[game] ??= {})[userId] = stored;
+        continue;
+      }
+      const before = stored ?? { points: 0, correct: 0 };
       const gained = points - before.points;
       if (gained > 0 && eligible && publicIds.has(userId)) {
         rows.push({ userId, game, points: gained, correct: correct - before.correct });

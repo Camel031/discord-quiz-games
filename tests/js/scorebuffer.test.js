@@ -94,6 +94,33 @@ test('takeBatch with only empty games returns null and nothing stays due', () =>
   assert.deepEqual(buffer, newScoreBuffer());
 });
 
+test('takeBatch takes leaderboard rows without any game', () => {
+  // Leaderboard points not sent yet while nothing is pending (Ruling P-B13).
+  const buffer = newScoreBuffer();
+  const extra = { globalRows: [{ userId: 'u1', game: 'universities', points: 1, correct: 1 }], day: '2026-12-10' };
+  assert.deepEqual(takeBatch(buffer, extra), { seq: 1, games: {}, ...extra });
+  assert.equal(buffer.nextSeq, 2);
+  batchApplied(buffer);
+  // No rows and no games: nothing to write.
+  assert.equal(takeBatch(buffer, { globalRows: [], day: '2026-12-10' }), null);
+  assert.deepEqual(buffer, { ...newScoreBuffer(), nextSeq: 2 });
+});
+
+test('dropScores keeps a batch while it has leaderboard rows left', () => {
+  // When a room qualifies, its batch carries rows of players with nothing in its games.
+  const buffer = newScoreBuffer();
+  recordPending(buffer, 'universities', 'u3', 'carol', correct, 0);
+  const row = (userId) => ({ userId, game: 'universities', points: 1, correct: 1 });
+  takeBatch(buffer, { globalRows: [row('u1'), row('u3')], day: '2026-12-10' });
+  batchFailed(buffer, 10_000);
+  dropScores(buffer, { userId: 'u3' });
+  assert.deepEqual(buffer.inflight, { seq: 1, games: { universities: {} }, globalRows: [row('u1')], day: '2026-12-10' });
+  assert.equal(nextFlushAt(buffer), 70_000);
+  dropScores(buffer, { userId: 'u1' });
+  assert.equal(buffer.inflight, null);
+  assert.equal(nextFlushAt(buffer), null);
+});
+
 test('batchFailed sets retryAt', () => {
   const buffer = newScoreBuffer();
   recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);

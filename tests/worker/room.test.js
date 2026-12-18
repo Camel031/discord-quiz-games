@@ -1003,6 +1003,70 @@ describe('room scores on the cross-server leaderboard', () => {
     await stub.end('host');
   }
 
+  /**
+   * Run the room's alarm write of its pending scores with its first read of profiles held at a
+   * gate, and send it answers (and an end, with end) while the read waits. All of it runs inside
+   * the room, so it comes in this order, and the gate opens only after the answers and once the
+   * end's last write has joined the held one; no real time is waited for.
+   */
+  async function duringReads(stub, answers, { end = false } = {}) {
+    await runInDurableObject(stub, async (instance) => {
+      let atGate;
+      const reached = new Promise((resolve) => {
+        atGate = resolve;
+      });
+      let openGate;
+      const gate = new Promise((resolve) => {
+        openGate = resolve;
+      });
+      let held = false;
+      const realEnv = instance.env;
+      const db = {
+        prepare(sql) {
+          if (held || !sql.includes('FROM profiles')) return realEnv.DB.prepare(sql);
+          held = true;
+          return {
+            bind: (...args) => ({
+              all: async () => {
+                atGate();
+                await gate;
+                return realEnv.DB.prepare(sql).bind(...args).all();
+              },
+            }),
+          };
+        },
+        batch: (statements) => realEnv.DB.batch(statements),
+      };
+      instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+      instance.scores.dueAt = Date.now() - 1000;
+      const writing = instance.alarm();
+      await reached;
+      const { guildId, channelId } = instance.meta;
+      for (const answer of answers) await instance.chatMessage({ guildId, channelId, ...answer });
+      let ending = null;
+      if (end) {
+        // The end's last write shares the write in progress (#flushScores keeps scoreWrite); this
+        // stand-in for it tells when the end waits on it.
+        let joined;
+        const join = new Promise((resolve) => {
+          joined = resolve;
+        });
+        const inProgress = instance.scoreWrite;
+        instance.scoreWrite = {
+          then: (resolve, reject) => {
+            joined();
+            return inProgress.then(resolve, reject);
+          },
+        };
+        ending = instance.end('command');
+        await Promise.race([join, ending]);
+      }
+      openGate();
+      await writing;
+      await ending;
+    });
+  }
+
   it('points before the room qualified count once it does', async () => {
     const { stub, guildId, chat, players } = await leaderboardRoom('global-qualify');
     const [u1, u2, u3] = players;
@@ -1032,11 +1096,12 @@ describe('room scores on the cross-server leaderboard', () => {
     const [u1, u2, u3] = players;
     let realEnv = null;
     try {
+      // Failing from the start: a real alarm that came first could only fail the same way.
+      realEnv = await failScoreWrites(stub);
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
       await chat('m3', '師大', u3, 'carol');
       // The room takes the batch with its leaderboard part, but its write fails ...
-      realEnv = await failScoreWrites(stub);
       await flushNow(stub);
       const batch = await runInDurableObject(stub, (instance) => structuredClone(instance.scores.inflight));
       expect(batch.globalRows.map((row) => row.userId).sort()).toEqual([...players].sort());
@@ -1076,16 +1141,14 @@ describe('room scores on the cross-server leaderboard', () => {
   });
 
   it('host guesses never count', async () => {
-    const { stub, hostSecret, chat, players } = await leaderboardRoom('global-host');
+    const { stub, chat, players } = await leaderboardRoom('global-host');
     const [u1, u2, u3] = players;
     // The room's opener is a public player too.
     await setProfile(env.DB, 'host-1', { isPublic: true, displayName: 'host' }, Date.now());
     try {
-      const host = await connect(stub);
-      await hello(host, 'host', hostSecret);
-      for (const [i, text] of ['政大', '成大', '交大'].entries()) {
-        send(host, { type: 'cmd', id: `c${i}`, action: 'guess', text });
-        expect((await nextMessage(host, (m) => m.type === 'result' && m.id === `c${i}`)).result).toMatchObject({ status: 'correct' });
+      // The host page's guess command, without its socket (and that socket's wait limit).
+      for (const text of ['政大', '成大', '交大']) {
+        expect(await stub.hostCommand({ action: 'guess', text })).toMatchObject({ status: 'correct' });
       }
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
@@ -1136,9 +1199,9 @@ describe('room scores on the cross-server leaderboard', () => {
       expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
 
       // A batch with new points of u1 and u2 fails and waits for its retry.
+      realEnv = await failScoreWrites(stub);
       await chat('m4', '成大', u1, 'alice');
       await chat('m5', '政大', u2, 'bob');
-      realEnv = await failScoreWrites(stub);
       await flushNow(stub);
       await stub.forgetUser(u2);
       const room = await runInDurableObject(stub, (instance, state) => {
@@ -1244,9 +1307,10 @@ describe('room scores on the cross-server leaderboard', () => {
     const { stub, chat, players } = await leaderboardRoom('end-forget', { count: 4 });
     const [u1, u2, u3, u4] = players;
     try {
-      for (const [i, answer] of ['臺大', '清大', '師大', '成大'].entries()) await chat(`m${i}`, answer, players[i], `player ${i}`);
-      // The end stops before its last write, which waits for the retry.
+      // The end stops before its last write, which waits for the retry. Failing from the start:
+      // a real alarm that came before the end could only fail the same way.
       await failSettingsReads(stub);
+      for (const [i, answer] of ['臺大', '清大', '師大', '成大'].entries()) await chat(`m${i}`, answer, players[i], `player ${i}`);
       const failure = await stub.end('command').then(() => null, (err) => err);
       expect(failure?.message).toMatch(/D1 read is down/);
       await stub.forgetUser(u2);
@@ -1267,10 +1331,11 @@ describe('room scores on the cross-server leaderboard', () => {
     const { stub, guildId, chat, players } = await leaderboardRoom('end-read-fails');
     const [u1, u2, u3] = players;
     try {
+      // Failing from the start: a real alarm that came before the end could only fail the same way.
+      await failSettingsReads(stub);
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
       await chat('m3', '師大', u3, 'carol');
-      await failSettingsReads(stub);
       const failure = await stub.end('command').then(() => null, (err) => err);
       expect(failure?.message).toMatch(/D1 read is down/);
       expect((await stub.info()).ending).toBe(true);
@@ -1282,6 +1347,97 @@ describe('room scores on the cross-server leaderboard', () => {
       expect(await runDurableObjectAlarm(stub)).toBe(true);
       expect(await stub.info()).toMatchObject({ open: false, ending: false });
       expect(await universityTop(guildId)).toHaveLength(3);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  // Ruling P-B13: answers that come while a write reads D1, and points a reset left behind.
+  const duringAnswers = (u1, u4) => [
+    // u1 was looked up for this write; u4 answers for the first time.
+    { messageId: 'm4', authorId: u1, name: 'alice', content: '成大' },
+    { messageId: 'm5', authorId: u4, name: 'dave', content: '政大' },
+  ];
+
+  it('an answer during the reads of a write reaches the leaderboard by the end', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('reads-answer', { count: 4 });
+    const [u1, u2, u3, u4] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await duringReads(stub, duringAnswers(u1, u4));
+      const top = await universityTop(guildId);
+      expect(top).toHaveLength(4);
+      expect(top.find((row) => row.userId === u1).points).toBe(2);
+      // u4's public status was not read, so their point waits for a later write instead of being
+      // passed over as private.
+      expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1 });
+      // Nothing is pending when the room ends.
+      await stub.end('command');
+      expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1, [u4]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('an end during the reads of a write credits every point once', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('reads-end', { count: 4 });
+    const [u1, u2, u3, u4] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await duringReads(stub, duringAnswers(u1, u4), { end: true });
+      expect(await stub.info()).toMatchObject({ open: false, ending: false });
+      const top = await universityTop(guildId);
+      expect(top).toHaveLength(4);
+      expect(top.find((row) => row.userId === u1).points).toBe(2);
+      expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1, [u4]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('a reset keeps the points of the game for the leaderboard', async () => {
+    const { stub, guildId, chat, players } = await leaderboardRoom('reset-credit');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      // /reset drops the server's scores not in D1 yet; the room then ends with nothing pending.
+      await stub.dropPendingScores('universities');
+      await stub.end('command');
+      expect(await universityTop(guildId)).toEqual([]);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+    } finally {
+      await endForGood(stub);
+    }
+  });
+
+  it('a batch of only leaderboard rows retried after a failure adds once', async () => {
+    const { stub, code, guildId, chat, players } = await leaderboardRoom('rows-only-retry');
+    const [u1, u2, u3] = players;
+    try {
+      await failScoreWrites(stub);
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await stub.dropPendingScores('universities');
+      const failure = await stub.end('command').then(() => null, (err) => err);
+      expect(failure?.message).toMatch(/D1 batch is down/);
+      const batch = await runInDurableObject(stub, (instance) => structuredClone(instance.scores.inflight));
+      expect(batch.games).toEqual({});
+      expect(batch.globalRows.map((row) => row.userId).sort()).toEqual([...players].sort());
+      // The batch lands in D1 anyway; the room restarts, with D1 working, before it hears back.
+      const { seq, games, globalRows, day } = batch;
+      expect(await applyScoreBatch(env.DB, { roomCode: code, guildId, seq, games, globalRows, day, now: Date.now() }))
+        .toBe('applied');
+      await evictDurableObject(stub);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await stub.info()).toMatchObject({ open: false, ending: false });
       expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
     } finally {
       await endForGood(stub);

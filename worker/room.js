@@ -5,7 +5,7 @@ import { CLIENT_HEADER } from './clientkey.js';
 import { devRecorder, getDiscord } from './discord.js';
 import { GAMES, GAME_KEYS, gameByKey } from './games.js';
 import { shardOf } from './gatewaycore.js';
-import { globalDay, globalRows, newGlobalState, notePlayer, qualifies, scoreCopy } from './globalcredit.js';
+import { globalDay, globalRows, newGlobalState, notePlayer, scoreCopy, uncreditedPlayers } from './globalcredit.js';
 import { getGuildSettings } from './guilds.js';
 import {
   ALARM_RETRY_BASE_MS,
@@ -35,7 +35,7 @@ import {
   batchApplied, batchFailed, dropScores, newScoreBuffer, nextFlushAt, recordPending, takeBatch,
 } from './scorebuffer.js';
 import { applyScoreBatch } from './scores.js';
-import { dropFromTally, isEmptyTally, recordGuess, topPlayers } from './tally.js';
+import { dropFromTally, recordGuess, topPlayers } from './tally.js';
 import { FINAL_STANDINGS, leaderboardText, roomSummaryMessages } from './texts.js';
 
 const HOST_NAME = '主持人';
@@ -57,7 +57,8 @@ const POLICY = 1008;
 const OPEN_PARTS = ['meta', 'room', 'tally', 'recent', 'announced', 'reactions', 'scores'];
 // Host actions after which the scores are written at once (design 10.1: switching games, finishing one).
 const SCORE_WRITE_ACTIONS = ['switch', 'finish'];
-// An ending room writes its scores in at most this many batches (an inflight one, then pending).
+// An ending room writes its scores in at most this many batches (an inflight one, then pending;
+// then the leaderboard points of players who first scored while a write read D1).
 const END_FLUSH_ATTEMPTS = 3;
 // Recorder calls whose first argument is a channel ID.
 const CHANNEL_METHODS = ['addReaction', 'postMessage'];
@@ -276,7 +277,8 @@ export class RoomDO extends DurableObject {
     if (batch === null) return null;
     const { code: roomCode, guildId } = this.meta;
     try {
-      // The batch is { seq, games, globalRows, day }; one stored before 3b has only seq and games.
+      // The batch is { seq, games, globalRows, day }; one without leaderboard points, or stored
+      // before 3b, has only seq and games.
       await applyScoreBatch(this.env.DB, { ...batch, roomCode, guildId, now });
       batchApplied(this.scores);
       return null;
@@ -289,46 +291,54 @@ export class RoomDO extends DurableObject {
     }
   }
 
+  // The tally the leaderboard part is worked out from: the room's own, or an ending room's copy of
+  // it ({} for an ending room stored before the copy existed).
+  #creditSource() {
+    return (this.#isOpen() ? this.tally : this.global.endTally) ?? {};
+  }
+
   /**
    * Take the next batch and store it. A new batch carries its part of the cross-server
    * leaderboard, worked out from the tally (an ending room's copy of it) after reading the server's
    * switch and which players are public; a read that fails throws before anything is taken. The
    * new credited is stored together with the batch, so after a crash the points are counted once
-   * or not yet.
+   * or not yet. Leaderboard points alone, with nothing pending, make a batch too (Ruling P-B13).
    */
   async #takeScoreBatch(now) {
-    // undefined in an ending room stored before the copy existed.
-    const source = this.#isOpen() ? this.tally : this.global.endTally;
-    // An inflight batch is retried as it was taken. Below the threshold the part is empty and
-    // credited stays, so nothing is read (Ruling P-B12).
-    const plain = this.scores.inflight !== null || isEmptyTally(this.scores.pending);
-    if (plain || source === undefined || !qualifies(this.global)) {
+    const waiting = uncreditedPlayers(this.global, this.#creditSource());
+    // An inflight batch is retried as it was taken. Without leaderboard points to look at (always
+    // so below the threshold, Ruling P-B12) nothing is read.
+    if (this.scores.inflight !== null || waiting.size === 0) {
       const batch = takeBatch(this.scores);
       this.#save(['scores']);
       return batch;
     }
-    // The tally as it is now: what a guess during the reads adds goes with the next batch.
-    const tally = structuredClone(source);
-    const userIds = Object.values(tally).flatMap((players) => Object.keys(players));
     const { leaderboard } = await getGuildSettings(this.env.DB, this.meta.guildId);
-    const publicIds = await getPublicUserIds(this.env.DB, userIds);
-    const { rows, credited } = globalRows({ state: this.global, tally, eligible: leaderboard, publicIds });
+    const publicIds = leaderboard ? await getPublicUserIds(this.env.DB, [...waiting]) : new Set();
+    // No await from here on: the rows, the batch and credited come from the scores as they are
+    // now, answers that came during the reads included (Ruling P-B13). A player who first scored
+    // during the reads was not looked up and keeps their credited for a later batch.
+    const { rows, credited } = globalRows({
+      state: this.global,
+      tally: this.#creditSource(),
+      eligible: leaderboard,
+      readIds: waiting,
+      publicIds,
+    });
     const batch = takeBatch(this.scores, { globalRows: rows, day: globalDay(now) });
-    const parts = ['scores'];
-    if (credited !== this.global.credited) {
-      this.global.credited = credited;
-      parts.push('global');
-    }
-    this.#save(parts);
+    this.global.credited = credited;
+    this.#save(['scores', 'global']);
     return batch;
   }
 
-  // Before an ending room is closed: an inflight batch, then the pending scores, until nothing waits.
+  // Before an ending room is closed: an inflight batch, then the pending scores and the leaderboard
+  // points not looked at yet, until nothing waits.
   async #writeLastScores() {
     for (let i = 0; i < END_FLUSH_ATTEMPTS; i += 1) {
       await this.#flushScores(Date.now(), { strict: true });
       // Look on a copy: takeBatch would make pending inflight.
-      if (takeBatch(structuredClone(this.scores)) === null) return;
+      const batchWaits = takeBatch(structuredClone(this.scores)) !== null;
+      if (!batchWaits && uncreditedPlayers(this.global, this.#creditSource()).size === 0) return;
     }
     throw new Error('scores are still waiting to be written');
   }
