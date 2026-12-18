@@ -74,6 +74,27 @@ describe('score batches', () => {
     expect((await topScores(env.DB, g, 'universities', 10))[0].points).toBe(210);
   });
 
+  it('global_totals equals the sums of global_scores after capped and retried batches', async () => {
+    const write = (seq, day, rows) =>
+      applyScoreBatch(env.DB, { roomCode: 'r-totals', guildId: 'g-totals', seq, games: {}, globalRows: rows, day, now: seq });
+    const row = (userId, game, points, correct) => ({ userId, game, points, correct });
+    await write(1, '2026-12-10', [row('tot-a', 'universities', 70, 7), row('tot-b', 'festivals', 5, 1)]);
+    await write(2, '2026-12-10', [row('tot-a', 'universities', 70, 7), row('tot-a', 'festivals', 30, 2)]);
+    await write(3, '2026-12-11', [row('tot-a', 'universities', 150, 1)]);
+    expect(await write(3, '2026-12-11', [row('tot-a', 'universities', 150, 1)])).toBe('duplicate');
+    // Two rows of one player and game in one batch also stop at the cap.
+    await write(4, '2026-12-12', [row('tot-b', 'livehouses', 80, 1), row('tot-b', 'livehouses', 80, 1)]);
+    const query = (sql) => env.DB.prepare(sql).all().then((r) => r.results);
+    const sums = await query(`SELECT user_id, game, SUM(points) AS points, SUM(correct) AS correct FROM global_scores
+      WHERE user_id LIKE 'tot-%' GROUP BY user_id, game`);
+    const allSums = await query(`SELECT user_id, 'all' AS game, SUM(points) AS points, SUM(correct) AS correct FROM global_scores
+      WHERE user_id LIKE 'tot-%' GROUP BY user_id`);
+    const totals = await query("SELECT user_id, game, points, correct FROM global_totals WHERE user_id LIKE 'tot-%'");
+    const order = (a, b) => (a.user_id + a.game).localeCompare(b.user_id + b.game);
+    expect([...totals].sort(order)).toEqual([...sums, ...allSums].sort(order));
+    expect(totals.find((t) => t.user_id === 'tot-a' && t.game === 'all').points).toBe(100 + 30 + 100);
+  });
+
   it('a batch of 150 players fits', async () => {
     const players = {};
     for (let i = 0; i < 150; i++) players[`p${i}`] = stats(`P${i}`, 1, 1, 1);

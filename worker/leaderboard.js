@@ -20,16 +20,29 @@ export async function leaderboardData(db, now) {
 }
 
 let cached = null;
+let pending = null;
 
-/** The same answer for LEADERBOARD_CACHE_MS, so a busy page does not read D1 on every request. */
-export async function cachedLeaderboard(db, now) {
-  if (cached !== null && now >= cached.at && now - cached.at < LEADERBOARD_CACHE_MS) return cached.data;
-  const data = await leaderboardData(db, now);
-  cached = { at: now, data };
-  return data;
+/**
+ * The same answer for LEADERBOARD_CACHE_MS, so a busy page does not read D1 on every request.
+ * Requests that arrive during a read share it; a failed read is not kept.
+ */
+export function cachedLeaderboard(db, now) {
+  if (cached !== null && now >= cached.at && now - cached.at < LEADERBOARD_CACHE_MS) return Promise.resolve(cached.data);
+  if (pending === null) {
+    pending = leaderboardData(db, now)
+      .then((data) => {
+        cached = { at: now, data };
+        return data;
+      })
+      .finally(() => {
+        pending = null;
+      });
+  }
+  return pending;
 }
 
 /** For tests. */
 export function resetLeaderboardCache() {
   cached = null;
+  pending = null;
 }

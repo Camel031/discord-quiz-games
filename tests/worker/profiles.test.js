@@ -38,7 +38,12 @@ describe('profiles', () => {
         .bind(user, 'universities', '2026-12-18', now)
         .run();
     }
+    for (const user of ['p-del', 'p-keep']) {
+      await env.DB.prepare("INSERT INTO global_totals (user_id, game, points, correct, updated_at) VALUES (?, 'all', 1, 1, ?)").bind(user, now).run();
+    }
     await deleteProfileData(env.DB, 'p-del');
+    const totals = await env.DB.prepare("SELECT user_id FROM global_totals WHERE user_id IN ('p-del', 'p-keep')").all();
+    expect(totals.results.map((r) => r.user_id)).toEqual(['p-keep']);
     expect(await getPublicUserIds(env.DB, ['p-del', 'p-keep'])).toEqual(new Set(['p-keep']));
     const left = await env.DB.prepare("SELECT user_id FROM global_scores WHERE user_id IN ('p-del', 'p-keep')").all();
     expect(left.results.map((r) => r.user_id)).toEqual(['p-keep']);

@@ -343,6 +343,11 @@ describe('/profile delete', () => {
       await env.DB.prepare('INSERT INTO global_scores (user_id, game, day, points, correct, updated_at) VALUES (?, ?, ?, 2, 1, ?)')
         .bind(id, 'universities', '2026-12-18', now)
         .run();
+      for (const game of ['universities', 'all']) {
+        await env.DB.prepare('INSERT INTO global_totals (user_id, game, points, correct, updated_at) VALUES (?, ?, 2, 1, ?)')
+          .bind(id, game, now)
+          .run();
+      }
     }
     await forgetUserEverywhere(env, player);
     const count = (table, id) => env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`).bind(id).first('n');
@@ -350,6 +355,8 @@ describe('/profile delete', () => {
     expect(await count('global_scores', player)).toBe(0);
     expect(await count('profiles', other)).toBe(1);
     expect(await count('global_scores', other)).toBe(1);
+    expect(await count('global_totals', player)).toBe(0);
+    expect(await count('global_totals', other)).toBe(2);
   });
 });
 

@@ -1,7 +1,7 @@
 // The cross-server leaderboard page: fetches /api/leaderboard and draws it. Four states: loading
 // (only while there is no data yet), failure (with a retry button), empty and ready. Every value
 // from the API goes into the page as text (textContent), never as HTML.
-import { boardView } from './board.js';
+import { boardView, startRefresh } from './board.js';
 
 const REFRESH_MS = 30_000;
 const LOADING = '載入中…';
@@ -35,7 +35,7 @@ function section(view) {
     list.append(item);
   }
   const node = element('section', undefined, 'board');
-  node.append(element('h2', view.title), list);
+  node.append(element('h2', view.title), view.rows.length === 0 ? element('p', EMPTY, 'message') : list);
   return node;
 }
 
@@ -75,4 +75,4 @@ document.getElementById('retry').addEventListener('click', () => {
   load();
 });
 load();
-setInterval(load, REFRESH_MS);
+startRefresh(load, { intervalMs: REFRESH_MS });

@@ -23,6 +23,18 @@ ON CONFLICT (user_id, game, day) DO UPDATE SET
   correct = correct + excluded.correct,
   updated_at = excluded.updated_at`;
 
+export const ALL_GAMES = 'all';
+
+// The leaderboard's running totals per player and game, and over all games (game 'all'); the board
+// reads these instead of summing global_scores. The added points are the part of the row's points that
+// still fits under the day's cap, read before GLOBAL_UPSERT changes the row.
+const TOTALS_UPSERT = `INSERT INTO global_totals (user_id, game, points, correct, updated_at)
+VALUES (?, ?, MAX(0, MIN(?, ? - COALESCE((SELECT points FROM global_scores WHERE user_id = ? AND game = ? AND day = ?), 0))), ?, ?)
+ON CONFLICT (user_id, game) DO UPDATE SET
+  points = points + excluded.points,
+  correct = correct + excluded.correct,
+  updated_at = excluded.updated_at`;
+
 const ROW_COLUMNS = 'user_id, name, points, correct, attempts, repeats';
 
 const toRow = (r) => ({
@@ -51,6 +63,9 @@ export async function applyScoreBatch(db, { roomCode, guildId, seq, games, globa
   }
   for (const { userId, game, points, correct } of globalRows) {
     const cap = GLOBAL_DAILY_CAP_PER_GAME;
+    for (const totalsGame of [game, ALL_GAMES]) {
+      upserts.push(db.prepare(TOTALS_UPSERT).bind(userId, totalsGame, points, cap, userId, game, day, correct, now));
+    }
     upserts.push(db.prepare(GLOBAL_UPSERT).bind(userId, game, day, cap, points, correct, now, cap));
   }
   if (upserts.length === 0) return 'applied';
@@ -113,19 +128,18 @@ export function topAllScores(db, guildId, n) {
 }
 
 /**
- * The cross-server leaderboard: public players only, summed over days, for one game or (game null)
- * every game. Returns [{ name, points, correct }] with the profile's display name and no user ID.
+ * The cross-server leaderboard: public players only, from the running totals, for one game or (game
+ * null) every game. Returns [{ name, points, correct }] with the profile's display name and no user ID.
  */
 export async function topGlobalScores(db, game, n) {
   const { results } = await db
     .prepare(
-      `SELECT p.display_name AS name, SUM(g.points) AS points, SUM(g.correct) AS correct
-       FROM global_scores g JOIN profiles p ON p.user_id = g.user_id
-       WHERE p.public = 1 AND (? IS NULL OR g.game = ?)
-       GROUP BY g.user_id, p.display_name HAVING SUM(g.points) > 0
-       ORDER BY points DESC, correct DESC, g.user_id LIMIT ?`,
+      `SELECT p.display_name AS name, t.points AS points, t.correct AS correct
+       FROM global_totals t JOIN profiles p ON p.user_id = t.user_id
+       WHERE t.game = ? AND p.public = 1 AND t.points > 0
+       ORDER BY t.points DESC, t.correct DESC, t.user_id LIMIT ?`,
     )
-    .bind(game, game, n)
+    .bind(game ?? ALL_GAMES, n)
     .all();
   return results.map((r) => ({ name: r.name, points: r.points, correct: r.correct }));
 }

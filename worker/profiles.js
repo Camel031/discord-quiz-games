@@ -31,10 +31,11 @@ export async function getPublicUserIds(db, userIds) {
   return found;
 }
 
-/** Delete one player's profile and global scores, in one transaction. */
+/** Delete one player's profile, global scores and totals, in one transaction. */
 export async function deleteProfileData(db, userId) {
   await db.batch([
     db.prepare('DELETE FROM profiles WHERE user_id = ?').bind(userId),
     db.prepare('DELETE FROM global_scores WHERE user_id = ?').bind(userId),
+    db.prepare('DELETE FROM global_totals WHERE user_id = ?').bind(userId),
   ]);
 }

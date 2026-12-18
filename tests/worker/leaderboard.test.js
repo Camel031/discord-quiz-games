@@ -4,6 +4,7 @@ import worker from '../../worker/index.js';
 import { devRecorder } from '../../worker/discord.js';
 import { cachedLeaderboard, leaderboardData, resetLeaderboardCache } from '../../worker/leaderboard.js';
 import { setProfile } from '../../worker/profiles.js';
+import { applyScoreBatch } from '../../worker/scores.js';
 import { applySchema } from './helpers.js';
 import { command, interact, setupInteractions } from './interact.js';
 
@@ -19,10 +20,15 @@ beforeEach(() => {
 });
 
 const get = (path) => worker.fetch(new Request(ORIGIN + path), env, { waitUntil() {}, passThroughOnException() {} });
-const addPoints = (userId, game, points, correct = points) =>
-  env.DB.prepare('INSERT INTO global_scores (user_id, game, day, points, correct, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(userId, game, '2026-12-18', points, correct, Date.now())
-    .run();
+// Points go in through applyScoreBatch, as a room writes them, so global_totals follows.
+let flushSeq = 0;
+const addPoints = (userId, game, points, correct = points) => {
+  flushSeq += 1;
+  return applyScoreBatch(env.DB, {
+    roomCode: 'lb-seed', guildId: 'g-lb-seed', seq: flushSeq, games: {},
+    globalRows: [{ userId, game, points, correct }], day: '2026-12-18', now: Date.now(),
+  });
+};
 
 describe('/api/leaderboard', () => {
   it('only public players are listed, without ids', async () => {
@@ -63,6 +69,38 @@ describe('/api/leaderboard', () => {
     expect(await cachedLeaderboard(env.DB, 1_000_001)).toBe(first);
     const later = await cachedLeaderboard(env.DB, 1_000_000 + 10 * 60_000);
     expect(later.total.rows.map((r) => r.name)).not.toContain('Cacher');
+  });
+
+  it('two requests during one cache miss read D1 once', async () => {
+    let prepares = 0;
+    const counting = { prepare: (sql) => { prepares += 1; return env.DB.prepare(sql); } };
+    const [a, b] = await Promise.all([cachedLeaderboard(counting, 5_000_000), cachedLeaderboard(counting, 5_000_001)]);
+    expect(b).toBe(a);
+    expect(prepares).toBe(4);
+    await cachedLeaderboard(counting, 5_000_002);
+    expect(prepares).toBe(4);
+  });
+
+  it('a failed read is not cached', async () => {
+    const broken = { prepare: () => { throw new Error('D1 is down'); } };
+    await expect(cachedLeaderboard(broken, 6_000_000)).rejects.toThrow('D1 is down');
+    expect((await cachedLeaderboard(env.DB, 6_000_001)).total.rows).toBeDefined();
+  });
+
+  it('the board queries use the totals index without scanning global_scores', async () => {
+    for (const game of [null, 'universities']) {
+      const plan = await env.DB
+        .prepare(`EXPLAIN QUERY PLAN SELECT p.display_name AS name, t.points AS points, t.correct AS correct
+          FROM global_totals t JOIN profiles p ON p.user_id = t.user_id
+          WHERE t.game = ? AND p.public = 1 AND t.points > 0
+          ORDER BY t.points DESC, t.correct DESC, t.user_id LIMIT ?`)
+        .bind(game ?? 'all', 10)
+        .all();
+      const details = plan.results.map((r) => r.detail).join('\n');
+      expect(details).toContain('global_totals_board');
+      expect(details).not.toMatch(/SCAN (TABLE )?global_scores|SCAN (TABLE )?global_totals(?! USING)/);
+      expect(details).not.toContain('USE TEMP B-TREE');
+    }
   });
 
   it('other api paths are 404', async () => {
