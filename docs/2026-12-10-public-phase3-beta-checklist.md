@@ -31,9 +31,9 @@ Workers Free 每天的上限（2026-12-14 查證：developers.cloudflare.com/wor
 
 這些上限每天 00:00 UTC（台灣時間 08:00）重新計算。Free 方案超過上限時不會多收費，而是相關的操作出錯，一直到重新計算為止，所以遊戲之夜可能在途中停止。設計文件 9.8 估計同時 20 房時，熱門的一晚約 43 萬個 DO request；封測的規模小很多，但每晚仍要在第 9 項記下有沒有碰到上限。
 
-最可能先用完的是 Durable Objects 的寫入列數。每一則轉送到房間的聊天訊息，房間會存 7 個 key、排一次 alarm（官方文件寫明每次 `setAlarm()` 算一列寫入），送出 reaction 時再存一次，所以每則約 9 列寫入。這個估算假設一次 `put()` 算一列，官方文件只寫了 `put()`、`delete()` 算寫入列，沒寫一次算幾列。照這個估算，每天 10 萬列大約是全站每天 11,000 則訊息，比 Durable Objects 的 100,000 個 request 早很多用完。超過之後房間處理訊息會出錯：Gateway 每則記一行 `[gateway] forwarding a message to its room failed`，答案不算分，也沒有 reaction。
+最可能先用完的是 Durable Objects 的寫入列數。每一則轉送到房間的聊天訊息，房間會存 7 個 key、排一次 alarm（官方文件寫明每次 `setAlarm()` 算一列寫入），送出 reaction 時再存一次，所以每則約 9 列寫入。這個估算假設一次 `put()` 算一列，官方文件只寫了 `put()`、`delete()` 算寫入列，沒寫一次算幾列。照這個估算，每天 10 萬列大約是全站每天 11,000 則訊息，比 Durable Objects 的 100,000 個 request 早很多用完。這裡只算聊天訊息；3b 的分數 batch、大廳寫入與觀眾連線也會寫入，正式環境的完整估計見開放邀請 checklist 的「每日寫入量估計」（docs/2026-12-10-public-launch-checklist.md）。超過之後房間處理訊息會出錯：Gateway 每則記一行 `[gateway] forwarding a message to its room failed`，答案不算分，也沒有 reaction。
 
-讀寫列數在儀表板的 Durable Objects 頁面看：選這個 Worker 的 namespace（Room、Gateway、Connections 三個），打開 Metrics 分頁（官方文件 /durable-objects/observability/metrics-and-analytics/ 寫到這裡為止，沒有寫這一頁列出哪些數字，2026-12-17 查證）。第一次看的時候記下這一頁有沒有讀寫列數；沒有的話，第 9 項改用估算：第 9 項 snippet 印出的 `forwarded` 加總乘以 9。
+讀寫列數在儀表板的 Durable Objects 頁面看：選這個 Worker 的 namespace（Room、Gateway、Connections 三個），打開 Metrics 分頁（官方文件 /durable-objects/observability/metrics-and-analytics/ 寫到這裡為止，沒有寫這一頁列出哪些數字，2026-12-17 查證）。第一次看的時候記下這一頁有沒有讀寫列數；沒有的話，第 9 項改用估算：第 9 項 snippet 印出的 `forwarded` 加總乘以 9（只算聊天訊息，3b 的其他寫入見上一段）。
 
 Free 方案下，Gateway 連著的時候一直留在記憶體，連滿 24 小時約用掉每天 13,000 GB-s 中的 10,800（128 MB × 86,400 秒），再開房間就可能超過。所以方案是 Free 時，第二階段的 24 小時 Gateway 觀察要分在兩個以上的 UTC 日進行，每個 UTC 日不超過約 12 小時（例如台灣時間 20:00 到隔天 08:00 一段，08:00 到 20:00 一段）；或者先決定改成 Paid 再觀察。
 
@@ -291,14 +291,14 @@ curl.exe -s -o NUL -w '%{http_code}' 'https://discord-quiz-games.<子網域>.wor
 - `reconcile`、`identify-cap`、`cleanup`、`guild-delete`：同一個 snippet 會列出這四種 event，完整的那一行放在 `text` 欄。
   - `reconcile`：Gateway 每 5 分鐘對一次帳，拿掉沒有房間的頻道時印一行，`dropped` 是拿掉幾個頻道。
   - `identify-cap`：這個 shard 當天（UTC）的 Identify 次數用完，停到下一個 UTC 日才重連。出現就要處理，通過標準要求沒有這一行。
-  - `cleanup`：每次 READY 之後，清除 bot 已經不在的伺服器的資料，每次最多 5 個伺服器，從清單裡隨機的位置開始取，一直清不完的伺服器就不會擋住其他伺服器。`removed` 是資料全部清掉的伺服器數，`remaining` 是留給下一次 READY 的伺服器數（這次沒輪到的，加上清除失敗或還留著房間紀錄的），`skipped` 有值表示這次沒有清，值是原因。
+  - `cleanup`：每次 READY 之後，清除 bot 已經不在的伺服器的資料，每次最多 4 個伺服器（3b 之前是 5 個），從清單裡隨機的位置開始取，一直清不完的伺服器就不會擋住其他伺服器。`removed` 是資料全部清掉的伺服器數，`remaining` 是留給下一次 READY 的伺服器數（這次沒輪到的，加上清除失敗或還留著房間紀錄的），`skipped` 有值表示這次沒有清，值是原因。
   - `guild-delete`：bot 被移出一個伺服器時，清除那個伺服器的資料。`erased` 是這次清掉幾筆房間紀錄（每次最多 40 筆），`remaining` 是還留著的筆數，留給之後的 READY。
 - 429 與 403：snippet 的 `discord-429`、`discord-403` 次數，來自 Worker 印出的 `discord <方法> <路徑> failed with status <code>`。
 - 4029：房間擋下一條連線時印 `[room] refused a connection with <code> (<原因>)`，snippet 列成 `refused-<code>`。4029 是這個網路的連線數已達上限，觀眾頁會顯示「這個網路的連線數已達上限，稍後自動重試」；4001 是房間或全站已滿，4004 是房間沒開著。用 `refused-4029` 的次數判斷每個網路同時 30 條的上限是不是太低。
 - D1 錯誤：snippet 的 `error-other` 裡，內容有 `D1` 的列（例如 `[room] writing scores failed` 後面接 D1 的錯誤訊息）。
 - 花費或 Free 上限：
   - Paid：Billing > Spend Management 上的金額。
-  - Free：儀表板裡這個 Worker、它的 Durable Objects 與 D1 資料庫的用量（Workers 的 request、Durable Objects 的 request、duration 與 SQLite 讀寫列數、D1 的讀寫列數），有沒有接近第 0 項的每日上限；Durable Objects 的寫入列數看不到時，用第 0 項的估算（當晚 `forwarded` 的加總乘以 9）。以及有沒有人看到 Error 1027，或 snippet 出現 `outcome-exception`、`outcome-exceededCpu` 這類列。
+  - Free：儀表板裡這個 Worker、它的 Durable Objects 與 D1 資料庫的用量（Workers 的 request、Durable Objects 的 request、duration 與 SQLite 讀寫列數、D1 的讀寫列數），有沒有接近第 0 項的每日上限；Durable Objects 的寫入列數看不到時，用第 0 項的估算（當晚 `forwarded` 的加總乘以 9，只算聊天訊息）。以及有沒有人看到 Error 1027，或 snippet 出現 `outcome-exception`、`outcome-exceededCpu` 這類列。
 - 玩家回報的問題。
 
 整理 tail 存檔的 snippet，是第二階段 checklist 第 6 節那一段加上幾種列：`reconcile`、`identify-cap`、`cleanup`、`guild-delete` 的完整內容；`refused-<code>`（房間擋下的連線）；`discord-<status>`（Discord 回錯誤）；`error-other`（其他 level 是 error 的 log）；`outcome-<結果>`（請求以例外或超過 CPU、記憶體上限結束）；`tail-overload`（tail 進入取樣模式，之後的數字會少算）。接著印一張每種列的次數表，最後是第 7 項的每條連線轉送幾則（每次 alarm 的統計行在這裡加總，不列在前兩張表）。存檔格式與時間單位的注意事項同第二階段 checklist：

@@ -545,10 +545,11 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 
 正式環境的網址是 `https://game.camel0311.dev`，Worker 名稱是 `discord-quiz-games-production`，設定在 `wrangler.jsonc` 的 `env.production`。測試環境（最上層的設定）與正式環境是兩個獨立的 Worker，各自有自己的 D1 資料庫（`quiz-rooms` 與 `quiz-rooms-prod`）、Durable Object 與 secret。完整的上線步驟與結果表在 [docs/2026-12-10-public-launch-checklist.md](docs/2026-12-10-public-launch-checklist.md)，這裡只說明設定與要注意的地方。
 
-- `env.production` 要寫出自己的 `routes`、`vars`、`d1_databases` 與 `durable_objects`。`routes` 會從最上層繼承，不寫的話正式 Worker 會去搶測試網域；`vars` 與綁定不會繼承。`triggers`、`assets` 與 `exports` 會繼承，所以每日 03:17 的清理排程兩個環境都有。
+- `env.production` 要寫出自己的 `routes`、`vars`、`d1_databases` 與 `durable_objects`。`routes` 會從最上層繼承，不寫的話正式 Worker 會去搶測試網域；`vars` 與綁定不會繼承。`triggers`、`assets` 與 `exports` 會繼承，所以每日 03:17 的清理排程（刪掉舊的分數寫入標記與不再更新的大廳列）兩個環境都有。
 - `database_id` 在 `wrangler d1 create quiz-rooms-prod` 之前是全 0 的占位值；`ACCESS_TEAM_DOMAIN` 與 `ACCESS_AUD` 先留空，擁有者建好正式環境的 Access 之後填入（空的時候 `/admin` 回 404）。
 - 檢查設定：`npx wrangler deploy --env production --dry-run`，不需要登入，只列出綁定。設了 `env` 之後，不加 `--env` 的 `npx wrangler deploy`（測試環境）會印一段要求明確指定環境的警告，部署的仍是最上層的測試環境。
-- 部署順序：先套用 D1 migration（`npx wrangler d1 migrations apply quiz-rooms-prod --env production --remote`），再 `npx wrangler deploy --env production`。先部署的話，資料表還沒建，每一次分數寫入都會失敗。測試環境也一樣：先 `npx wrangler d1 migrations apply quiz-rooms --remote`，再 `npx wrangler deploy`。
+- 部署順序：先套用 D1 migration（`npx wrangler d1 migrations apply quiz-rooms-prod --env production --remote`），再 `npx wrangler deploy --env production`。測試環境也一樣：先 `npx wrangler d1 migrations apply quiz-rooms --remote`，再 `npx wrangler deploy`。先部署的話：少了 0005，讀伺服器設定（`getGuildSettings`）的查詢會出錯，開房間、主持人指令與 `/settings` 都會失敗；少了 0006，每一個含總榜分數的分數 batch 都會失敗，同一批的伺服器分數也寫不進去，等之後重試。
+- `env.production` 也寫出 `"observability": { "enabled": false }`。這個設定本來就會從最上層繼承，寫出來是為了最上層改了之後，正式環境仍不保存 Workers Logs（Ruling P-B31）。
 - secret 用 `npx wrangler secret put <名稱> --env production` 分開設定；值在提示出現後自己貼。
 - 指令用 `--global --vars .dev.vars.production` 註冊（見「公開版的 Discord 指令」）；本機的 `.dev.vars.*` 不進版控。
 - 政策網址：`https://game.camel0311.dev/about/privacy` 與 `https://game.camel0311.dev/about/terms`。`/lobby/` 與 `/leaderboard/` 的內容與資料保存，見隱私權政策的「公開大廳」與「跨伺服器總榜」。

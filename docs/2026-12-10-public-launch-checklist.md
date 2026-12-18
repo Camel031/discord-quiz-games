@@ -31,18 +31,46 @@
 
 兩件事在測試環境（第 1 項）與正式環境（第 4 項）都一樣：
 
-1. 先套用 D1 migration（0005 與 0006），再部署。先部署的話，每一次分數寫入都會失敗：總榜的 totals upsert 和伺服器分數在同一個 batch，資料表不存在整個 batch 就失敗，伺服器分數也寫不進去。
+1. 先套用 D1 migration（0005 與 0006），再部署。先部署的話：
+   - 少了 0005：`getGuildSettings`（`worker/guilds.js:5-9`）讀的 `lobby`、`leaderboard`、`guild_name` 欄位不存在，查詢出錯，所以開房間（`/start`）、主持人指令與 `/settings` 都會失敗；`/profile` 與兩個公開頁用到的資料表也還沒建。
+   - 少了 0006：`global_totals` 不存在，每一個含總榜分數的 batch 都會失敗。總榜的 totals upsert 和伺服器分數在同一個 batch（一個 transaction），所以那一批的伺服器分數也寫不進去，等下一次重試。不含總榜分數的 batch 照常寫入。
 2. `/rank` 多了一個選項，`/settings` 與 `/profile` 多了子指令，所以指令要重新註冊：測試環境註冊一次（第 1 項），正式環境用 `--global` 註冊（第 7 項）。
 
 ## 每日寫入量估計
 
-用在第 8 項檢查 Free 的每日上限（Durable Objects 與 D1 的上限以 developers.cloudflare.com/workers/platform/pricing/、/durable-objects/platform/pricing/ 與 /d1/platform/pricing/ 為準，數字在擁有者決定方案時再查一次）：
+用在第 8 項檢查 Free 的每日上限（Durable Objects 與 D1 的上限以 developers.cloudflare.com/workers/platform/pricing/、/durable-objects/platform/pricing/ 與 /d1/platform/pricing/ 為準，數字在擁有者決定方案時再查一次）。Free 每天可以有 100,000 個 Worker request，DO SQLite 與 D1 各寫 100,000 列（封測 checklist 第 0 項）。
 
-- Durable Object 儲存：每一則不重複的聊天訊息，房間都會存全部 7 個部分（meta、room、tally、recent、announced、reactions、scores），沒有檢查有沒有變動，所以約 7 列 DO 寫入。只有 `global` 那一部分是有條件的：記下新玩家，或計入總榜的分數往前推進時才存。Free 的 DO SQLite 儲存每天可寫 100,000 列，約等於所有房間加起來每天 14,000 則聊天訊息。這一項屬於 Free 或 Paid 的決定。
-- D1 列寫入：每一筆計入總榜的分數約 5 列。global_scores 的 upsert 1 列，global_totals 的兩個 upsert（單一遊戲與全部遊戲）各 1 列，這兩個 upsert 各自還要更新榜單用的索引，D1 把索引的寫入也算進列寫入。
-- 大廳的寫入：列在大廳的房間，每次寫入是 1 列 D1（第一次插入之後，upsert 不會改到有索引的欄位，所以索引不再多算一列），加上 1 列 DO（設定下一次 alarm 的 setAlarm；Ruling P-B27 的修正做完之後，`lobbyAt` 只放記憶體、不存進 meta，才是這個數字）。每 30 秒的區間都有變動的房間，一天約 2,880 列 D1 加 2,880 列 DO；沒有變動的房間每 2 分鐘寫一次，一天約 720 列各一。同時開 `MAX_ROOMS_TOTAL` = 30 個都在變動的列出房間，一天約 86,400 列 D1 加 86,400 列 DO，各自接近 Free 的每天 100,000 列，而 DO 的部分還要再加上面每則聊天訊息的 7 列。這一項屬於 Free 或 Paid 的決定。
-- 大廳的讀取：每次快取沒命中最多讀約 60 列，每個 isolate 每 15 秒最多一次。
-- 把這些乘上預期的玩家數與房間數，記在第 8 項的表格。
+下面的列數照程式算（行號是寫這一節時的版本）。一次 `put()` 算一列，每次 `setAlarm()` 算一列（封測 checklist 第 0 項的查證）。索引的寫入算幾列是估計；alarm 執行本身有沒有另外算寫入列，這裡沒有算進去。標「估計」的數字，封測時要和儀表板的寫入列數比對。
+
+- 每一則不重複的聊天訊息：約 9 列 DO。
+  - `chatMessage` 存全部 7 個部分（`OPEN_PARTS`，`worker/room.js:60`；存在 `room.js:658`），沒有檢查有沒有變動。第一次答對的玩家再加 `global` 1 列。
+  - reaction 送出之前先存一次 `reactions`（`room.js:440`）。
+  - 最後排下一次 alarm（`room.js:665` 的 `#scheduleAlarm`，`room.js:337` 的 `setAlarm`）。
+  - 超過頻率限制的訊息只存 `recent` 1 列（`room.js:642`）；重複的訊息不寫入。
+- 分數的 batch：房間有新分數時，最多每 10 秒寫一批（`SCORE_FLUSH_MS`，`worker/limits.js:23`）。
+  - DO：3 到 4 列。取出 batch 時存 `scores`（`room.js:401`），有總榜分數時連 `global` 一起存（`room.js:418`，2 列）；寫完再存一次 `scores`（`room.js:378`）；alarm 最後的 `setAlarm`（`room.js:920`）1 列。
+  - D1：整批是一個 transaction（`applyScoreBatch`，`worker/scores.js:55-86`）。
+    - `score_flushes` 的標記 1 列，加上 `score_flushes_applied` 索引，估計 2 列（`scores.js:72-76`）。7 天後每日清理刪掉它（`purgeScoreFlushes`，`scores.js:169`），估計再 2 列。
+    - 伺服器分數：這一批有新分數的每位玩家、每個遊戲 1 列（`scores` 的 upsert，`scores.js:59`）。玩家第一次在這個伺服器的這個遊戲得分時，`scores_user` 索引再多 1 列（估計）。
+    - 總榜分數：一筆是一批裡、一位有新分數的公開玩家、一個遊戲（房間已有 3 位答對的玩家，伺服器打開總榜，玩家執行過 `/profile public`）。每筆約 5 列：`global_scores` 的 upsert 1 列（`scores.js:69`），`global_totals` 的兩個 upsert（單一遊戲與全部遊戲，`scores.js:67`）各 1 列，這兩個 upsert 改了分數，`global_totals_board` 索引也跟著改，估計各再 1 列。
+- 大廳的寫入（列在大廳的房間）：每次 1 列 D1 加 1 列 DO（Ruling P-B28）。
+  - D1：`lobby_rooms` 的 upsert（`worker/lobby.js:11`）。第一次插入之後，upsert 不改有索引的欄位（`guild_id`），所以索引不再多算。
+  - DO：寫完之後排下一次 alarm 的 `setAlarm`。`lobbyAt` 跟著之後本來就會存的 meta 一起存（`room.js:279`），大廳寫入本身不存其他東西。
+  - 有變動的房間每 30 秒寫一次（`LOBBY_REFRESH_MS`，`limits.js:44`），一天約 2,880 列 D1 加 2,880 列 DO；沒有變動的房間每 2 分鐘寫一次（`LOBBY_HEARTBEAT_MS`，`limits.js:45`），一天約 720 列各一。同時開 `MAX_ROOMS_TOTAL` = 30 個都在變動的列出房間，一天約 86,400 列 D1 加 86,400 列 DO，還沒算聊天訊息與分數。
+  - 每日清理刪掉超過 5 分鐘沒更新的列（`purgeStaleLobbyRooms`，`lobby.js:37`）。只有結束時沒拿掉自己那一列的房間會留下這種列，數量很少。
+- 觀眾連線：每條 WebSocket 連上時，房間排一次 alarm（`room.js:961`），每個房間都一樣，1 列 DO。列在大廳的房間，觀眾送出 hello（`room.js:1008`）和離開（`webSocketClose`，`room.js:987-991`，經 `#viewersChanged`，`room.js:259-264`）時各再排一次，所以一位觀眾來去是 3 列 DO，也讓下一次大廳寫入提早到 30 秒後。
+- Worker request：`/lobby/` 與 `/leaderboard/` 的頁面每 30 秒讀一次 `/api/lobby` 或 `/api/leaderboard`（`games/lobby/lobby.js:7`、`games/leaderboard/leaderboard.js:6`），只在分頁顯示在畫面上時讀（`games/leaderboard/board.js:22-29`）。一個顯示中的分頁每小時 120 個 request，整天開著是 2,880 個，算在每天 100,000 個 Worker request 裡。D1 的讀取有快取：大廳每個 isolate 每 15 秒最多讀一次、每次最多約 60 列（`LOBBY_CACHE_MS`，`limits.js:47`），總榜每 60 秒最多一次（`LEADERBOARD_CACHE_MS`，`limits.js:39`）。
+
+一小時的例子（假設的用量，第 8 項要換成預期的數字）：一個列在大廳、一直有人在玩的房間，每小時 720 則聊天訊息（每 5 秒一則）、360 批分數（每批 2 位玩家有新分數，其中 1 筆總榜分數）、120 次大廳寫入、20 位觀眾來去。
+
+| | 每小時 | Free 每天 100,000 列約可撐 |
+|---|---|---|
+| DO 列寫入 | 聊天 720 × 9 = 6,480，分數 360 × 4 = 1,440，大廳 120，觀眾 20 × 3 = 60，合計約 8,100 | 約 12 個這樣的房間小時 |
+| D1 列寫入 | 分數 360 × (標記 2 + 伺服器分數 2 + 總榜 5) = 3,240，7 天後刪標記 360 × 2 = 720，大廳 120，合計約 4,080 | 約 24 個房間小時 |
+
+每批多一筆總榜分數（多一位有新分數的公開玩家），D1 每小時多約 1,800 列（360 × 5）。
+
+方案的決定（「前提」表與第 8 項）：照這個估計，先用完的是 DO 的寫入列數，其次是 D1。預期全站每天超過約 10 個這樣的房間小時（例如每晚 3 個房間各玩 4 小時），或總榜的公開玩家很多，Free 就可能在遊戲之夜途中碰到上限（相關的操作出錯，到 00:00 UTC 重新計算為止），這時選 Paid。封測時用儀表板 Durable Objects 與 D1 的寫入列數核對上面標「估計」的部分，差很多時照實際的比例重算，結果記在第 8 項的表格。
 
 ## 1. 在測試環境部署 3b 並試用（3b 計畫 Task 5 Step 6）
 
@@ -77,7 +105,7 @@
 | `/lobby/`（測試網域） | 列出這個房間：伺服器名稱、遊戲、進度、觀眾人數、開場時間，連到 `/r/<房間碼>` | |
 | `/api/lobby` 的內容 | 沒有 Discord 使用者 ID、伺服器 ID、頻道 ID | |
 | `/settings lobby enabled:false` | 房間從大廳消失（已打開的頁面最多再顯示 45 秒左右） | |
-| 關掉大廳之前就開著的房間 | 不在大廳 | |
+| 打開大廳之前就開著的房間 | 不在大廳 | |
 | `/settings leaderboard enabled:true` | 回覆說明分數會計入總榜 | |
 | 三位玩家在同一個房間答對，其中一位先 `/profile public` | 只有執行過 `/profile public` 的玩家出現在 `/leaderboard/` 與 `/rank global`，名稱是他的 Discord 顯示名稱 | |
 | 同一個房間，只有兩位玩家答對 | 這個房間的分數不計入總榜 | |
@@ -132,6 +160,8 @@ cf dns records list --zone camel0311.dev --name game.camel0311.dev
    npx wrangler secret put DISCORD_PUBLIC_KEY --env production
    npx wrangler secret put DISCORD_APP_ID --env production
    ```
+
+   這時正式 Worker 還沒部署過，第一個 `secret put` 會說找不到 `discord-quiz-games-production`，問要不要建立一個新的 Worker 並加上這個 secret，回答 yes。之後的兩個 secret 不會再問。
 
 4. 先 `--dry-run`，再正式部署。第一次部署會建立 Custom Domain、它的 DNS 紀錄與憑證：
 

@@ -96,6 +96,18 @@ test('the privacy policy says what the lobby shows to strangers and how a room l
   for (const part of ['/settings lobby', '伺服器名稱', '暱稱', '作答', '45 秒', '房間碼', '伺服器 ID']) assert.ok(text.includes(part), part);
 });
 
+// Ruling P-B32: guild_settings also holds the two switches and the server name.
+test('the privacy policy lists every server setting and how long the server name stays', () => {
+  const data = textOf(section('privacy', 'data'));
+  const settings = data.slice(data.indexOf('伺服器設定'), data.indexOf('房間紀錄'));
+  for (const part of ['身分組', '大廳', '總榜', '伺服器名稱', '關掉大廳之後名稱仍然保存', '移出']) {
+    assert.ok(settings.includes(part), part);
+  }
+  const retention = textOf(section('privacy', 'retention'));
+  assert.ok(retention.includes('關掉大廳不會刪除伺服器名稱'));
+  assert.ok(textOf(section('privacy', 'leaderboard')).includes('名稱、分數與答對數'));
+});
+
 test('the privacy policy says who is on the leaderboard and how to leave it', () => {
   const text = textOf(section('privacy', 'leaderboard'));
   for (const part of ['/settings leaderboard', '/profile public', '/profile private', '/profile delete', '三位', '100 分', '台灣時間', '90 秒', '目前設為公開']) {
