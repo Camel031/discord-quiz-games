@@ -119,7 +119,8 @@ export async function profileVisibilityCommand({ env, interaction, isPublic }) {
     return reply(FAILED);
   }
   try {
-    await setProfile(env.DB, userId, { isPublic, displayName }, Date.now());
+    // A private profile keeps no name (Ruling P-B22); public stores the current one again.
+    await setProfile(env.DB, userId, { isPublic, displayName: isPublic ? displayName : '' }, Date.now());
   } catch (err) {
     console.error(`profile visibility failed: ${err?.message ?? err}`);
     return reply(FAILED);

@@ -38,9 +38,10 @@
 
 用在第 8 項檢查 Free 的每日上限（Durable Objects 與 D1 的上限以 developers.cloudflare.com/workers/platform/pricing/、/durable-objects/platform/pricing/ 與 /d1/platform/pricing/ 為準，數字在擁有者決定方案時再查一次）：
 
-- Durable Object 儲存：聊天訊息進來時，房間只存有變動的部分；`global` 那一部分只在記下新玩家，或計入總榜的分數往前推進時才存。
+- Durable Object 儲存：每一則不重複的聊天訊息，房間都會存全部 7 個部分（meta、room、tally、recent、announced、reactions、scores），沒有檢查有沒有變動，所以約 7 列 DO 寫入。只有 `global` 那一部分是有條件的：記下新玩家，或計入總榜的分數往前推進時才存。Free 的 DO SQLite 儲存每天可寫 100,000 列，約等於所有房間加起來每天 14,000 則聊天訊息。這一項屬於 Free 或 Paid 的決定。
 - D1 列寫入：每一筆計入總榜的分數約 5 列。global_scores 的 upsert 1 列，global_totals 的兩個 upsert（單一遊戲與全部遊戲）各 1 列，這兩個 upsert 各自還要更新榜單用的索引，D1 把索引的寫入也算進列寫入。
-- D1 的 lobby_rooms（連同它的索引）：列在大廳的房間，活動中每 30 秒最多寫一次（有變動才寫），沒有變動也至少每 2 分鐘寫一次。
+- 大廳的寫入：列在大廳的房間，每次寫入是 1 列 D1（第一次插入之後，upsert 不會改到有索引的欄位，所以索引不再多算一列），加上 1 列 DO（設定下一次 alarm 的 setAlarm；Ruling P-B27 的修正做完之後，`lobbyAt` 只放記憶體、不存進 meta，才是這個數字）。每 30 秒的區間都有變動的房間，一天約 2,880 列 D1 加 2,880 列 DO；沒有變動的房間每 2 分鐘寫一次，一天約 720 列各一。同時開 `MAX_ROOMS_TOTAL` = 30 個都在變動的列出房間，一天約 86,400 列 D1 加 86,400 列 DO，各自接近 Free 的每天 100,000 列，而 DO 的部分還要再加上面每則聊天訊息的 7 列。這一項屬於 Free 或 Paid 的決定。
+- 大廳的讀取：每次快取沒命中最多讀約 60 列，每個 isolate 每 15 秒最多一次。
 - 把這些乘上預期的玩家數與房間數，記在第 8 項的表格。
 
 ## 1. 在測試環境部署 3b 並試用（3b 計畫 Task 5 Step 6）
@@ -80,7 +81,7 @@
 | `/settings leaderboard enabled:true` | 回覆說明分數會計入總榜 | |
 | 三位玩家在同一個房間答對，其中一位先 `/profile public` | 只有執行過 `/profile public` 的玩家出現在 `/leaderboard/` 與 `/rank global`，名稱是他的 Discord 顯示名稱 | |
 | 同一個房間，只有兩位玩家答對 | 這個房間的分數不計入總榜 | |
-| `/profile private` | 快取過期（約一分鐘）後，名稱不在 `/leaderboard/` 與 `/rank global`；再 `/profile public` 後分數還在 | |
+| `/profile private` | 快取過期後（最多約 90 秒：伺服器快取 60 秒，加上頁面每 30 秒更新一次），名稱不在 `/leaderboard/` 與 `/rank global`；再 `/profile public` 後分數還在 | |
 | `/profile delete` | 回覆刪除完成；總榜上的分數也不見 | |
 | `/leaderboard/` 與 `/lobby/` 的 loading、error、empty 與成功狀態 | 各看到一次；375px 寬沒有橫向捲動 | |
 | `/api/leaderboard` 與 `/api/lobby` 的內容 | 沒有任何 Discord ID | |

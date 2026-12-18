@@ -93,12 +93,12 @@ test('the privacy policy names everyone the game pages load from', () => {
 
 test('the privacy policy says what the lobby shows to strangers and how a room leaves it', () => {
   const text = textOf(section('privacy', 'lobby'));
-  for (const part of ['/settings lobby', '伺服器名稱', '暱稱', '作答', '45 秒']) assert.ok(text.includes(part), part);
+  for (const part of ['/settings lobby', '伺服器名稱', '暱稱', '作答', '45 秒', '房間碼', '伺服器 ID']) assert.ok(text.includes(part), part);
 });
 
 test('the privacy policy says who is on the leaderboard and how to leave it', () => {
   const text = textOf(section('privacy', 'leaderboard'));
-  for (const part of ['/settings leaderboard', '/profile public', '/profile private', '/profile delete', '三位', '100 分', '台灣時間']) {
+  for (const part of ['/settings leaderboard', '/profile public', '/profile private', '/profile delete', '三位', '100 分', '台灣時間', '90 秒', '目前設為公開']) {
     assert.ok(text.includes(part), part);
   }
   assert.ok(text.includes('移出'), 'removing the bot keeps the points');

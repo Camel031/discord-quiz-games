@@ -1,11 +1,35 @@
 import { env } from 'cloudflare:workers';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { profileVisibilityCommand } from '../../worker/guildcommands.js';
 import { deleteProfileData, getPublicUserIds, setProfile } from '../../worker/profiles.js';
 import { applySchema } from './helpers.js';
 
 beforeAll(() => applySchema(env.DB));
 
 describe('profiles', () => {
+  it('private keeps no name and public stores the current one again, scores stay', async () => {
+    const interaction = (username) => ({ member: { user: { id: 'p-vis', username, global_name: username } } });
+    const nameOf = async () => (await env.DB.prepare('SELECT display_name FROM profiles WHERE user_id = ?').bind('p-vis').first())?.display_name;
+    await env.DB.prepare("INSERT INTO global_totals (user_id, game, points, correct, updated_at) VALUES ('p-vis', 'all', 7, 3, 1)").run();
+
+    // A new row: private stores no name at all.
+    await profileVisibilityCommand({ env, interaction: interaction('Carol'), isPublic: false });
+    expect(await nameOf()).toBe('');
+    await profileVisibilityCommand({ env, interaction: interaction('Carol'), isPublic: true });
+    expect(await nameOf()).toBe('Carol');
+    expect(await getPublicUserIds(env.DB, ['p-vis'])).toEqual(new Set(['p-vis']));
+
+    // An existing row: private clears the name, public stores the name as it is now.
+    await profileVisibilityCommand({ env, interaction: interaction('Carol2'), isPublic: false });
+    expect(await nameOf()).toBe('');
+    expect(await getPublicUserIds(env.DB, ['p-vis'])).toEqual(new Set());
+    await profileVisibilityCommand({ env, interaction: interaction('Carol3'), isPublic: true });
+    expect(await nameOf()).toBe('Carol3');
+
+    const total = await env.DB.prepare("SELECT points FROM global_totals WHERE user_id = 'p-vis' AND game = 'all'").first();
+    expect(total.points).toBe(7);
+  });
+
   it('public and private profiles', async () => {
     const now = Date.now();
     await setProfile(env.DB, 'p-pub', { isPublic: true, displayName: 'Alice' }, now);

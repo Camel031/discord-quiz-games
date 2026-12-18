@@ -87,7 +87,7 @@
         <li>任何人打開觀眾頁，都看得到玩家的暱稱、作答與本場得分，和沒有列在大廳的房間一樣（見上面的「誰看得到」）。差別是，列在大廳的房間，陌生人也找得到觀眾頁，不必有人貼網址給他。</li>
         <li>用 <code>/settings lobby</code> 關掉大廳，或房間結束，房間就從大廳移除。已經打開的大廳頁面最多可能再顯示它 45 秒左右。</li>
       </ul>
-      <p>大廳和它的 <code>/api/</code> 資料不顯示 Discord 使用者 ID、伺服器 ID 與頻道 ID。房間列在大廳期間，資料庫另外保存這個房間的伺服器名稱、遊戲、進度、觀眾人數和開場時間，房間結束或關掉大廳時刪除。</p>
+      <p>大廳和它的 <code>/api/</code> 資料不顯示 Discord 使用者 ID、伺服器 ID 與頻道 ID。房間列在大廳期間，資料庫另外保存這個房間的房間碼、伺服器 ID、伺服器名稱、遊戲、進度、觀眾人數和開場時間，房間結束或關掉大廳時刪除。房間碼是觀眾頁網址的一部分，所以大廳的連結裡看得到；伺服器 ID 不顯示在大廳頁面，也不在 <code>/api/lobby</code>。</p>
     </section>
 
     <section id="leaderboard">
@@ -96,7 +96,7 @@
 
       <h3>誰會上榜</h3>
       <ul>
-        <li>要同時符合兩件事：你的伺服器有管理員用 <code>/settings leaderboard</code> 打開，而且你自己用過 <code>/profile public</code>。只做其中一件不會上榜。</li>
+        <li>要同時符合兩件事：你的伺服器有管理員用 <code>/settings leaderboard</code> 打開，而且你目前設為公開（用 <code>/profile public</code>）。只做其中一件不會上榜。</li>
         <li>顯示的名稱，是你執行 <code>/profile public</code> 當下的 Discord 顯示名稱，之後改名不會自動更新，要再執行一次。</li>
         <li>只有房間裡至少三位玩家答對過，那個房間的分數才計入總榜。每位玩家每個遊戲每天（台灣時間）最多計 100 分。</li>
       </ul>
@@ -106,7 +106,7 @@
 
       <h3>離開總榜</h3>
       <ul>
-        <li><code>/profile private</code>：你不再出現在總榜與 <code>/rank global</code>，已經計入的分數保留，之後再用 <code>/profile public</code> 回來時繼續累計。設為不公開期間，不保存你的名稱。已經打開的總榜頁面，最多可能再顯示你一分鐘左右。</li>
+        <li><code>/profile private</code>：你不再出現在總榜與 <code>/rank global</code>，已經計入的分數保留，之後再用 <code>/profile public</code> 回來時繼續累計。設為不公開期間，不保存你的名稱。已經打開的總榜頁面，最多可能再顯示你 90 秒左右。</li>
         <li><code>/profile delete</code>：刪除你在所有伺服器的分數、總榜的分數與你的設定。</li>
         <li>伺服器管理員用 <code>/settings leaderboard</code> 關掉之後，這個伺服器新的分數不再計入總榜。</li>
       </ul>
