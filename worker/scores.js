@@ -127,20 +127,18 @@ export function topAllScores(db, guildId, n) {
   );
 }
 
+/** The board query of topGlobalScores, bound with (game, n); exported for its query plan test. */
+export const GLOBAL_BOARD_SQL = `SELECT p.display_name AS name, t.points AS points, t.correct AS correct
+       FROM global_totals t JOIN profiles p ON p.user_id = t.user_id
+       WHERE t.game = ? AND p.public = 1 AND t.points > 0
+       ORDER BY t.points DESC, t.correct DESC, t.user_id LIMIT ?`;
+
 /**
  * The cross-server leaderboard: public players only, from the running totals, for one game or (game
  * null) every game. Returns [{ name, points, correct }] with the profile's display name and no user ID.
  */
 export async function topGlobalScores(db, game, n) {
-  const { results } = await db
-    .prepare(
-      `SELECT p.display_name AS name, t.points AS points, t.correct AS correct
-       FROM global_totals t JOIN profiles p ON p.user_id = t.user_id
-       WHERE t.game = ? AND p.public = 1 AND t.points > 0
-       ORDER BY t.points DESC, t.correct DESC, t.user_id LIMIT ?`,
-    )
-    .bind(game ?? ALL_GAMES, n)
-    .all();
+  const { results } = await db.prepare(GLOBAL_BOARD_SQL).bind(game ?? ALL_GAMES, n).all();
   return results.map((r) => ({ name: r.name, points: r.points, correct: r.correct }));
 }
 

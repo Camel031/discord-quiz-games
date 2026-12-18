@@ -1,7 +1,7 @@
 import { shardOf } from './gatewaycore.js';
 import { deleteGuildSettings, listSettingsGuildIds } from './guilds.js';
 import { CLEANUP_GUILDS_PER_RUN, ROOM_ERASE_BATCH, SCORE_FLUSH_KEEP_MS } from './limits.js';
-import { deleteLobbyRoomsOfGuild } from './lobby.js';
+import { deleteLobbyRoomsOfGuild, purgeStaleLobbyRooms } from './lobby.js';
 import { deleteProfileData } from './profiles.js';
 import {
   clearHostUser,
@@ -142,7 +142,11 @@ export async function cleanupGuilds(env, {
   return { removed, remaining: mine.length - removed.length, skipped: null };
 }
 
-/** The daily Cron Trigger: only old score flush markers go; ended rooms are kept for good. */
+/**
+ * The daily Cron Trigger: old score flush markers and lobby rows that stopped updating go; ended
+ * rooms are kept for good.
+ */
 export async function purgeExpired(db, now) {
   await purgeScoreFlushes(db, now - SCORE_FLUSH_KEEP_MS);
+  await purgeStaleLobbyRooms(db, now);
 }

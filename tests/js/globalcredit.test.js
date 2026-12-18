@@ -36,6 +36,22 @@ test('a room qualifies with its third player', () => {
   assert.equal(qualifies(stateWith('u1', 'u2', 'u3')), true);
 });
 
+test('a room that qualified stays qualified when a player is forgotten', () => {
+  // Ruling P-B29: the flag holds no ID, and forgetUser takes only the player out.
+  assert.equal(stateWith('u1', 'u2').qualified, undefined);
+  const state = stateWith('u1', 'u2', 'u3');
+  assert.equal(state.qualified, true);
+  state.players = state.players.filter((id) => id !== 'u3');
+  assert.equal(qualifies(state), true);
+  const tally = { universities: { u1: stats(2, 2), u2: stats(1, 1) } };
+  assert.deepEqual(globalRows({ state, tally, eligible: true, readIds: everyone, publicIds: everyone }).rows, [
+    { userId: 'u1', game: 'universities', points: 2, correct: 2 },
+    { userId: 'u2', game: 'universities', points: 1, correct: 1 },
+  ]);
+  // A room stored before the flag existed is judged by its players.
+  assert.equal(qualifies({ players: ['u1', 'u2', 'u3'], credited: {} }), true);
+});
+
 test('scoreCopy keeps only the points and correct guesses of a tally', () => {
   const tally = { universities: { u1: stats(2, 2, 5, 1) }, festivals: { u2: stats(1, 1) } };
   const copy = scoreCopy(tally);

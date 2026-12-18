@@ -291,4 +291,12 @@ describe('command declarations', () => {
     expect(byName.settings.default_member_permissions).toBe('32');
     expect(byName.reset.default_member_permissions).toBe('32');
   });
+
+  it('the /rank description names both boards', () => {
+    const rank = COMMANDS.find((c) => c.name === 'rank');
+    expect(rank.description).toMatch(/this server/);
+    expect(rank.description).toMatch(/cross-server/);
+    expect(rank.description.length).toBeLessThanOrEqual(100);
+    expect(rank.options[0].choices.map((c) => c.value)).toContain('global');
+  });
 });

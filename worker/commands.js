@@ -57,7 +57,12 @@ export const COMMANDS = [
   { name: 'game', description: 'Switch the game in this channel', options: [gameOption(true)], ...IN_SERVERS },
   { name: 'host', description: 'Get a new host link for this channel', ...IN_SERVERS },
   { name: 'rooms', description: 'List the quiz rooms running in this server', ...IN_SERVERS },
-  { name: 'rank', description: "Show this server's leaderboard", options: [scoreOption(false, true)], ...IN_SERVERS },
+  {
+    name: 'rank',
+    description: "Show this server's leaderboard or the cross-server one",
+    options: [scoreOption(false, true)],
+    ...IN_SERVERS,
+  },
   {
     name: 'reset',
     description: "Reset this server's scores",

@@ -30,6 +30,14 @@ export async function deleteLobbyRoomsOfGuild(db, guildId) {
   await db.prepare('DELETE FROM lobby_rooms WHERE guild_id = ?').bind(guildId).run();
 }
 
+/**
+ * Delete the rows no list shows any more (updated_at older than LOBBY_STALE_MS; Ruling P-B30): rooms
+ * whose end never reached the lobby. A room still open writes its row again at its next lobby write.
+ */
+export async function purgeStaleLobbyRooms(db, now) {
+  await db.prepare('DELETE FROM lobby_rooms WHERE updated_at < ?').bind(now - LOBBY_STALE_MS).run();
+}
+
 /** True when the server is on the block list at all: also a block with no_start = 0 keeps it out of the lobby. */
 export async function isLobbyBlocked(db, guildId) {
   const row = await db.prepare('SELECT 1 AS hit FROM blocked_guilds WHERE guild_id = ?').bind(guildId).first();

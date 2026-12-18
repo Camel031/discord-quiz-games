@@ -2,9 +2,12 @@ import { GLOBAL_DAY_OFFSET_MS, GLOBAL_MIN_PLAYERS } from './limits.js';
 
 /**
  * What one room gives to the cross-server leaderboard, stored with the room as plain JSON:
- * { players, credited }
+ * { players, qualified, credited }
  * - players: the user IDs that answered correctly in the room, each once. Below GLOBAL_MIN_PLAYERS
  *   the room adds nothing; once it reaches them, the points from before count too.
+ * - qualified: true once players reached GLOBAL_MIN_PLAYERS (absent before). It holds no ID and
+ *   stays when a player is forgotten, so one player deleting their data does not stop the others'
+ *   points (Ruling P-B29).
  * - credited: { <game>: { <userId>: { points, correct } } }, how far the room's tally was looked at
  *   for the leaderboard. Points past it are new; points up to it went to the leaderboard, or were
  *   left out for good because the player was private or the server had the leaderboard off.
@@ -20,16 +23,23 @@ export function newGlobalState() {
   return { players: [], credited: {} };
 }
 
-/** Note a player who answered correctly; returns true when they were not noted before. */
+/**
+ * Note a player who answered correctly; returns true when they were not noted before (the room
+ * stores the state then, qualified included).
+ */
 export function notePlayer(state, userId) {
   if (state.players.includes(userId)) return false;
   state.players.push(userId);
+  if (state.players.length >= GLOBAL_MIN_PLAYERS) state.qualified = true;
   return true;
 }
 
-/** Whether enough players answered correctly for the room's points to count. */
+/**
+ * Whether enough players answered correctly for the room's points to count. A room stored before
+ * the flag existed is judged by its players.
+ */
 export function qualifies(state) {
-  return state.players.length >= GLOBAL_MIN_PLAYERS;
+  return state.qualified === true || state.players.length >= GLOBAL_MIN_PLAYERS;
 }
 
 /** A copy of a tally with only what globalRows reads: { <game>: { <userId>: { points, correct } } }. */

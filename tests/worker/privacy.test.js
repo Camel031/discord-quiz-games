@@ -473,7 +473,7 @@ describe('daily purge', () => {
     expect((await stub.info()).code).toBe(code);
   });
 
-  it('the daily purge removes old flush records only', async () => {
+  it('the daily purge removes old flush records and keeps ended rooms', async () => {
     const now = Date.now();
     const [oldFlush, newFlush, roomCode] = [`flush-${newId()}`, `flush-${newId()}`, `room-${newId()}`];
     const insertFlush = env.DB.prepare('INSERT INTO score_flushes (room_code, seq, applied_at) VALUES (?, ?, ?)');

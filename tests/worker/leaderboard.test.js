@@ -4,11 +4,14 @@ import worker from '../../worker/index.js';
 import { devRecorder } from '../../worker/discord.js';
 import { cachedLeaderboard, leaderboardData, resetLeaderboardCache } from '../../worker/leaderboard.js';
 import { setProfile } from '../../worker/profiles.js';
-import { applyScoreBatch } from '../../worker/scores.js';
+import { ALL_GAMES, GLOBAL_BOARD_SQL, applyScoreBatch } from '../../worker/scores.js';
 import { applySchema } from './helpers.js';
 import { command, interact, setupInteractions } from './interact.js';
 
 const ORIGIN = 'https://quiz.example';
+
+/** A query plan line that reads a whole table: a SCAN with no index. */
+const isFullScan = (detail) => /^SCAN /.test(detail) && !/ USING (COVERING )?INDEX /.test(detail);
 
 beforeAll(async () => {
   await applySchema(env.DB);
@@ -71,14 +74,18 @@ describe('/api/leaderboard', () => {
     expect(later.total.rows.map((r) => r.name)).not.toContain('Cacher');
   });
 
-  it('two requests during one cache miss read D1 once', async () => {
-    let prepares = 0;
-    const counting = { prepare: (sql) => { prepares += 1; return env.DB.prepare(sql); } };
-    const [a, b] = await Promise.all([cachedLeaderboard(counting, 5_000_000), cachedLeaderboard(counting, 5_000_001)]);
-    expect(b).toBe(a);
-    expect(prepares).toBe(4);
-    await cachedLeaderboard(counting, 5_000_002);
-    expect(prepares).toBe(4);
+  // Ruling P-B21: only a finished read is kept, never a promise.
+  it('a read that never settles does not hold up the requests after it', async () => {
+    const stuck = { prepare: () => ({ bind: () => ({ all: () => new Promise(() => {}) }) }) };
+    void cachedLeaderboard(stuck, 5_000_000);
+    const late = new Promise((resolve) => {
+      setTimeout(() => resolve('still waiting'), 2000);
+    });
+    const next = await Promise.race([cachedLeaderboard(env.DB, 5_000_001), late]);
+    expect(next).not.toBe('still waiting');
+    expect(next.total.rows).toBeInstanceOf(Array);
+    // The finished read is the one kept.
+    expect(await cachedLeaderboard(env.DB, 5_000_002)).toBe(next);
   });
 
   it('a failed read is not cached', async () => {
@@ -88,18 +95,28 @@ describe('/api/leaderboard', () => {
   });
 
   it('the board queries use the totals index without scanning global_scores', async () => {
-    for (const game of [null, 'universities']) {
-      const plan = await env.DB
-        .prepare(`EXPLAIN QUERY PLAN SELECT p.display_name AS name, t.points AS points, t.correct AS correct
-          FROM global_totals t JOIN profiles p ON p.user_id = t.user_id
-          WHERE t.game = ? AND p.public = 1 AND t.points > 0
-          ORDER BY t.points DESC, t.correct DESC, t.user_id LIMIT ?`)
-        .bind(game ?? 'all', 10)
-        .all();
-      const details = plan.results.map((r) => r.detail).join('\n');
-      expect(details).toContain('global_totals_board');
-      expect(details).not.toMatch(/SCAN (TABLE )?global_scores|SCAN (TABLE )?global_totals(?! USING)/);
-      expect(details).not.toContain('USE TEMP B-TREE');
+    for (const game of [ALL_GAMES, 'universities']) {
+      const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${GLOBAL_BOARD_SQL}`).bind(game, 10).all();
+      const details = plan.results.map((r) => r.detail);
+      expect(details.join('\n')).toContain('global_totals_board');
+      expect(details.filter(isFullScan)).toEqual([]);
+      expect(details.join('\n')).not.toContain('global_scores');
+      expect(details.join('\n')).not.toContain('USE TEMP B-TREE');
+    }
+  });
+
+  it('the full scan check knows both forms of SQLite plan lines', () => {
+    // Older SQLite names the table ("SCAN TABLE x AS y"), newer the alias alone ("SCAN y").
+    for (const line of ['SCAN TABLE global_scores', 'SCAN TABLE global_scores AS g', 'SCAN g', 'SCAN t']) {
+      expect(isFullScan(line), line).toBe(true);
+    }
+    for (const line of [
+      'SCAN t USING INDEX global_totals_board',
+      'SCAN TABLE global_totals AS t USING COVERING INDEX global_totals_board',
+      'SEARCH p USING INTEGER PRIMARY KEY (rowid=?)',
+      'SEARCH TABLE profiles AS p USING INDEX sqlite_autoindex_profiles_1 (user_id=?)',
+    ]) {
+      expect(isFullScan(line), line).toBe(false);
     }
   });
 

@@ -39,8 +39,8 @@ export const RANK_SIZE = 10;
 export const LEADERBOARD_CACHE_MS = 60_000;
 // The public lobby (design 5.3). A listed room writes its row this long after its last write once
 // something changed, and after the heartbeat when nothing did; a row not written for the stale time
-// is not shown (its room stopped without taking it out). /api/lobby is read from D1 at most once
-// per cache time per Worker isolate.
+// is not shown (its room stopped without taking it out), and the daily purge deletes it. /api/lobby
+// is read from D1 at most once per cache time per Worker isolate.
 export const LOBBY_REFRESH_MS = 30_000;
 export const LOBBY_HEARTBEAT_MS = 2 * 60 * 1000;
 export const LOBBY_STALE_MS = 5 * 60 * 1000;
@@ -53,13 +53,16 @@ export const IDENTIFY_DAILY_BUDGET = 300;
 // Extra wait before identifying again after the 1st, 2nd, ... invalid session in a row; the last repeats.
 export const IDENTIFY_BACKOFF_MS = [0, 15_000, 60_000, 300_000, 900_000];
 // The daily purge forgets score flush markers (score_flushes) this old, long after any retry of
-// their batch. Ended rooms are kept for good (owner decision Q5).
+// their batch, and lobby rows past LOBBY_STALE_MS. Ended rooms are kept for good (owner decision Q5).
 export const SCORE_FLUSH_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 // Ended rooms erased per server removal run; the rest wait for a later READY cleanup.
 export const ROOM_ERASE_BATCH = 40;
-// Servers one READY cleanup removes; the rest wait for the next READY. Each takes about eight D1
-// queries, and the cleanup runs inside the Gateway's invocation.
-export const CLEANUP_GUILDS_PER_RUN = 5;
+// Servers one READY cleanup removes; the rest wait for the next READY. The cleanup runs inside the
+// Gateway's invocation: 3 list queries per run, then per server 7 D1 queries (privacy.js
+// removeGuild) plus one closeRoom for each open row with no room behind it (at most
+// MAX_ROOMS_PER_GUILD). Worst case 3 + 4 x (7 + 3) = 43, under the 50 D1 queries one invocation
+// may make on the Free plan (Ruling P-B10).
+export const CLEANUP_GUILDS_PER_RUN = 4;
 // Open WebSockets of the whole site, and of one network (an IPv4 address or an IPv6 /64) over
 // every room (owner decision Q7).
 export const MAX_CONNECTIONS_TOTAL = 3000;

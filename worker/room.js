@@ -145,11 +145,15 @@ export class RoomDO extends DurableObject {
     if (this.scores.inflight !== null && this.scores.retryAt === null) this.scores.retryAt = Date.now();
     this.room = null; // non-null exactly while the room is open
     this.visibleImages = new Set(); // festival item IDs whose image may be served
-    // A listed room's last lobby write (also a failed one) and whether its row is out of date; both
-    // in memory only, so a lobby write stores nothing but the next alarm (Ruling P-B27). A room that
-    // starts again (after hibernation or an eviction) cannot tell what changed or when it last wrote,
-    // so it counts as changed since its opening and writes at its next alarm.
-    this.lobbyAt = null;
+    // lobbyAt is a listed room's last lobby write (also a failed one), lobbyDirty whether its row is
+    // out of date. A lobby write stores nothing but the next alarm; lobbyAt reaches storage only
+    // inside meta, whenever meta is saved anyway (a chat message, the periodic check; Ruling P-B28).
+    // So a room that starts again (after hibernation or an eviction) has a lobbyAt that may be older
+    // than the real one, never newer: it may write early, never late. It cannot tell what changed,
+    // so it counts as changed. In memory, lobbyAt is kept apart from meta, so the record of an
+    // ended room never carries it.
+    this.lobbyAt = this.meta?.lobbyAt ?? null;
+    if (this.meta !== null) delete this.meta.lobbyAt;
     this.lobbyDirty = true;
     if (record?.room && this.meta.endedAt == null && this.meta.endingAt == null) {
       this.room = this.#buildRoom(record.room.current);
@@ -202,8 +206,7 @@ export class RoomDO extends DurableObject {
   }
 
   // When a listed room writes its lobby row next: a refresh after the last write once something
-  // changed, a heartbeat after it otherwise; counted from the opening while there is no write since
-  // the room started.
+  // changed, a heartbeat after it otherwise; counted from the opening while no write is known.
   #lobbyDueAt() {
     const last = this.lobbyAt ?? this.meta.createdAt;
     return last + (this.lobbyDirty ? LOBBY_REFRESH_MS : LOBBY_HEARTBEAT_MS);
@@ -230,7 +233,7 @@ export class RoomDO extends DurableObject {
    * Write the room's lobby row. The change flag is cleared before the write, so a change during it
    * brings the next one; a failure is logged and sets the flag again. Either way lobbyAt becomes
    * now, so the next try is a refresh later and the alarm never fires in a loop (Ruling P-B19).
-   * Nothing is stored: lobbyAt is kept in memory (Ruling P-B27).
+   * Nothing is stored here: lobbyAt goes into meta with its next save (Ruling P-B28).
    */
   async #writeLobby(now) {
     const meta = this.meta;
@@ -239,7 +242,8 @@ export class RoomDO extends DurableObject {
     const write = upsertLobbyRoom(this.env.DB, row).then(
       () => true,
       (err) => {
-        console.error('[room] writing the lobby row failed; it is tried again later', err.message);
+        // Also a rejection that is not an Error must not make lobbyWrite reject.
+        console.error('[room] writing the lobby row failed; it is tried again later', err?.message ?? err);
         return false;
       },
     );
@@ -268,9 +272,11 @@ export class RoomDO extends DurableObject {
     return this.meta !== null && this.meta.endingAt != null && this.meta.endedAt == null;
   }
 
+  // A listed room's meta carries lobbyAt as well (Ruling P-B28); no save happens for it alone.
   #save(parts) {
     const record = {};
     for (const part of parts) record[part] = part === 'room' ? this.room.exportState() : this[part];
+    if (record.meta !== undefined && this.#listed()) record.meta = { ...this.meta, lobbyAt: this.lobbyAt };
     saveRoom(this.ctx.storage.kv, record);
   }
 
@@ -525,11 +531,15 @@ export class RoomDO extends DurableObject {
   // close late or never, and once a sync of the counter no longer counts the socket, a late
   // release would free the place of another connection with the same key. The browser's close may
   // also come after a hibernation or an eviction (which empty this.released) or after the alarm
-  // forgot the socket, so the release is stored with the socket.
+  // forgot the socket, so the release is stored with the socket. The socket is marked closed at
+  // once, as the hello timeout does: the browser's close (webSocketClose) may come during the
+  // release or later, and must not count a viewer as gone a second time.
   async #drop(ws, code, reason) {
+    const attachment = ws.deserializeAttachment();
+    ws.serializeAttachment({ ...attachment, role: 'closed' });
     closeSocket(ws, code, reason);
     await this.#release(ws, { store: true });
-    await this.#socketGone(ws);
+    if (attachment?.role === 'viewer') await this.#viewersChanged();
   }
 
   // Forget the message windows of players and connections that have passed, and the releases of
@@ -702,8 +712,9 @@ export class RoomDO extends DurableObject {
 
   /**
    * Forget one player (/profile delete): their tally, their scores not in D1 yet (leaderboard rows
-   * included), their place in the leaderboard part and their user ID as the host. Like
-   * dropPendingScores it returns only after any write in progress has finished.
+   * included), their place in the leaderboard part and their user ID as the host. A room that
+   * qualified stays qualified (Ruling P-B29). Like dropPendingScores it returns only after any
+   * write in progress has finished.
    * The live answers and the unlock list carry nicknames only and go when the room ends.
    */
   async forgetUser(userId) {

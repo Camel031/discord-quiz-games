@@ -156,7 +156,9 @@ test('dropScores removes a game or a user from pending and inflight', () => {
   assert.equal(takeBatch(buffer).seq, 2);
 });
 
-test('dropScores removes the same game or user from the leaderboard rows of the inflight batch', () => {
+test('dropScores removes only the forgotten player from the leaderboard rows of the inflight batch', () => {
+  // Ruling P-B20: /reset (a game) and a server removal (every game) leave the leaderboard alone;
+  // only forgetting a player (/profile delete) takes rows out.
   const buffer = newScoreBuffer();
   recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
   recordPending(buffer, 'universities', 'u2', 'bob', correct, 0);
@@ -169,11 +171,26 @@ test('dropScores removes the same game or user from the leaderboard rows of the 
 
   dropScores(buffer, { userId: 'u2' });
   assert.deepEqual(buffer.inflight.globalRows, [row('u1', 'universities'), row('u3', 'universities')]);
-  dropScores(buffer, { game: 'festivals' });
+  dropScores(buffer, { game: 'universities' });
   assert.deepEqual(buffer.inflight.globalRows, [row('u1', 'universities'), row('u3', 'universities')]);
   dropScores(buffer, { game: 'universities', userId: 'u3' });
   assert.deepEqual(buffer.inflight.globalRows, [row('u1', 'universities')]);
   assert.equal(buffer.inflight.day, '2026-12-10');
+});
+
+test('a batch left with only leaderboard rows after a reset or a server removal is still written', () => {
+  for (const game of ['universities', null]) {
+    const buffer = newScoreBuffer();
+    recordPending(buffer, 'universities', 'u1', 'alice', correct, 0);
+    const rows = [{ userId: 'u1', game: 'universities', points: 1, correct: 1 }];
+    takeBatch(buffer, { globalRows: rows, day: '2026-12-10' });
+    batchFailed(buffer, 10_000);
+    dropScores(buffer, { game });
+    assert.deepEqual(buffer.inflight.globalRows, rows, String(game));
+    assert.deepEqual(buffer.inflight.games, {}, String(game));
+    assert.equal(nextFlushAt(buffer), 70_000, String(game));
+    assert.equal(takeBatch(buffer).seq, 1, String(game));
+  }
 });
 
 test('dropScores that empties the buffer leaves nothing due', () => {

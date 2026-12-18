@@ -62,8 +62,10 @@ export function batchFailed(buffer, now) {
 }
 
 /**
- * Forget a game, a player or both (dropFromTally's options) in pending and in the inflight batch,
- * whose leaderboard rows go the same way. An inflight batch left with no player and no row is
+ * Forget a game, a player or both (dropFromTally's options) in pending and in the inflight batch.
+ * The inflight batch's leaderboard rows go only with a player (forgetUser, /profile delete), never
+ * with a game: /reset and a server removal leave the leaderboard alone (Ruling P-B20). An inflight
+ * batch left with only leaderboard rows is still written; one left with no player and no row is
  * dropped, and its seq is never used again.
  */
 export function dropScores(buffer, { game = null, userId = null } = {}) {
@@ -75,11 +77,8 @@ export function dropScores(buffer, { game = null, userId = null } = {}) {
   if (buffer.inflight === null) return;
   dropFromTally(buffer.inflight.games, { game, userId });
   const { globalRows } = buffer.inflight;
-  if (globalRows !== undefined) {
-    // A row stays when it is of another game or of another player than the ones forgotten.
-    buffer.inflight.globalRows = globalRows.filter(
-      (row) => (game !== null && row.game !== game) || (userId !== null && row.userId !== userId),
-    );
+  if (globalRows !== undefined && userId !== null) {
+    buffer.inflight.globalRows = globalRows.filter((row) => row.userId !== userId);
   }
   if (isEmptyBatch(buffer.inflight.games, buffer.inflight.globalRows)) {
     buffer.inflight = null;

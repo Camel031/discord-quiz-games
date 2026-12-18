@@ -1,5 +1,11 @@
 import { env } from 'cloudflare:workers';
-import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
+import {
+  createExecutionContext,
+  createScheduledController,
+  runDurableObjectAlarm,
+  runInDurableObject,
+  waitOnExecutionContext,
+} from 'cloudflare:test';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import worker from '../../worker/index.js';
 import { devRecorder } from '../../worker/discord.js';
@@ -208,6 +214,26 @@ describe('the public lobby', () => {
     expect(await listedCodes()).toContain(code);
     await updatedAgo(6 * 60_000);
     expect(await listedCodes()).not.toContain(code);
+  });
+
+  // Ruling P-B30: the daily purge deletes the rows no list shows; a room still open writes its row again.
+  it('the daily purge deletes a row that stopped updating, and its open room writes it again', async () => {
+    const guildId = 'g-lobby-purge';
+    const channelId = 'c-lobby-purge';
+    await lobbyOn(guildId, 'Purge Server');
+    const { code, stub } = await start(guildId, channelId);
+    const fresh = await start(guildId, 'c-lobby-purge-fresh');
+    await env.DB.prepare('UPDATE lobby_rooms SET updated_at = ? WHERE code = ?').bind(Date.now() - 6 * 60_000, code).run();
+
+    const ctx = createExecutionContext();
+    await worker.scheduled(createScheduledController(), env, ctx);
+    await waitOnExecutionContext(ctx);
+    expect(await lobbyRow(code)).toBeNull();
+    expect(await lobbyRow(fresh.code)).not.toBeNull();
+
+    await answerAndRefresh(stub, guildId, channelId);
+    expect(await lobbyRow(code)).toMatchObject({ guild_id: guildId, found: 1 });
+    expect(await listedCodes()).toContain(code);
   });
 
   it('the newest room is listed first', async () => {

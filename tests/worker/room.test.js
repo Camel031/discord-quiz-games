@@ -107,6 +107,17 @@ async function flushNow(stub) {
   expect(await runDurableObjectAlarm(stub)).toBe(true);
 }
 
+/**
+ * Put the room's next score write an hour ahead, before the answers of a test that must not race
+ * the real SCORE_FLUSH_MS alarm: the first answer keeps this due time instead of setting one.
+ */
+async function holdFlush(stub) {
+  await runInDurableObject(stub, (instance, state) => {
+    instance.scores.dueAt = Date.now() + 60 * 60 * 1000;
+    saveRoom(state.storage.kv, { scores: instance.scores });
+  });
+}
+
 /** A copy of env whose D1 batch throws; prepare still reaches the real D1. */
 function withFailingBatch(realEnv) {
   const db = {
@@ -1214,7 +1225,9 @@ describe('room scores on the cross-server leaderboard', () => {
         return { global: state.storage.kv.get('global'), rows: instance.scores.inflight.globalRows };
       });
       const one = { points: 1, correct: 1 };
-      expect(room.global).toEqual({ players: [u1, u3], credited: { universities: { [u1]: { points: 2, correct: 2 }, [u3]: one } } });
+      expect(room.global).toEqual({
+        players: [u1, u3], qualified: true, credited: { universities: { [u1]: { points: 2, correct: 2 }, [u3]: one } },
+      });
       expect(room.rows).toEqual([{ userId: u1, game: 'universities', points: 1, correct: 1 }]);
 
       // The retry adds u1's new point only; u2's row from before is D1's to delete (/profile delete).
@@ -1222,6 +1235,30 @@ describe('room scores on the cross-server leaderboard', () => {
       expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 1, [u3]: 1 });
     } finally {
       await endRoom(stub, realEnv);
+    }
+  });
+
+  // Ruling P-B29: one player deleting their data does not take the room back below the threshold.
+  it('a qualified room keeps counting after one of its three players deletes their data', async () => {
+    const { stub, chat, players } = await leaderboardRoom('global-forget-qualified');
+    const [u1, u2, u3] = players;
+    try {
+      await chat('m1', '臺大', u1, 'alice');
+      await chat('m2', '清大', u2, 'bob');
+      await chat('m3', '師大', u3, 'carol');
+      await flushNow(stub);
+      expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+
+      await stub.forgetUser(u3);
+      const stored = await runInDurableObject(stub, (instance, state) => state.storage.kv.get('global'));
+      expect(stored).toMatchObject({ players: [u1, u2], qualified: true });
+      await chat('m4', '成大', u1, 'alice');
+      await chat('m5', '政大', u2, 'bob');
+      await flushNow(stub);
+      // u3's row from before is D1's to delete (/profile delete); the other two keep counting.
+      expect(await globalPoints(players)).toEqual({ [u1]: 2, [u2]: 2, [u3]: 1 });
+    } finally {
+      await stub.end('host');
     }
   });
 
@@ -1367,6 +1404,7 @@ describe('room scores on the cross-server leaderboard', () => {
     const { stub, guildId, chat, players } = await leaderboardRoom('reads-answer', { count: 4 });
     const [u1, u2, u3, u4] = players;
     try {
+      await holdFlush(stub);
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
       await chat('m3', '師大', u3, 'carol');
@@ -1389,6 +1427,7 @@ describe('room scores on the cross-server leaderboard', () => {
     const { stub, guildId, chat, players } = await leaderboardRoom('reads-end', { count: 4 });
     const [u1, u2, u3, u4] = players;
     try {
+      await holdFlush(stub);
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
       await chat('m3', '師大', u3, 'carol');
@@ -1407,6 +1446,7 @@ describe('room scores on the cross-server leaderboard', () => {
     const { stub, guildId, chat, players } = await leaderboardRoom('reset-credit');
     const [u1, u2, u3] = players;
     try {
+      await holdFlush(stub);
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
       await chat('m3', '師大', u3, 'carol');
@@ -1420,11 +1460,43 @@ describe('room scores on the cross-server leaderboard', () => {
     }
   });
 
+  // Ruling P-B20: /reset (one game) and a server removal (every game, privacy.js endRemovedRoom)
+  // also leave alone the leaderboard rows of a failed batch that waits for its retry.
+  for (const [label, game] of [['a reset', 'universities'], ['a server removal', null]]) {
+    it(`${label} while a failed batch waits keeps its leaderboard points`, async () => {
+      const { stub, guildId, chat, players } = await leaderboardRoom(`waiting-drop-${game ?? 'all'}`);
+      const [u1, u2, u3] = players;
+      let realEnv = null;
+      try {
+        // Failing from the start: a real alarm that came first could only fail the same way.
+        realEnv = await failScoreWrites(stub);
+        await chat('m1', '臺大', u1, 'alice');
+        await chat('m2', '清大', u2, 'bob');
+        await chat('m3', '師大', u3, 'carol');
+        await flushNow(stub);
+        await stub.dropPendingScores(game);
+        const rows = await runInDurableObject(stub, (instance, state) => {
+          instance.env = realEnv;
+          instance.scores.retryAt = Date.now() - 1000;
+          saveRoom(state.storage.kv, { scores: instance.scores });
+          return instance.scores.inflight?.globalRows ?? null;
+        });
+        expect(rows?.map((row) => row.userId).sort()).toEqual([...players].sort());
+        expect(await runDurableObjectAlarm(stub)).toBe(true);
+        expect(await universityTop(guildId)).toEqual([]);
+        expect(await globalPoints(players)).toEqual({ [u1]: 1, [u2]: 1, [u3]: 1 });
+      } finally {
+        await endRoom(stub, realEnv);
+      }
+    });
+  }
+
   it('a batch of only leaderboard rows retried after a failure adds once', async () => {
     const { stub, code, guildId, chat, players } = await leaderboardRoom('rows-only-retry');
     const [u1, u2, u3] = players;
     try {
       await failScoreWrites(stub);
+      await holdFlush(stub);
       await chat('m1', '臺大', u1, 'alice');
       await chat('m2', '清大', u2, 'bob');
       await chat('m3', '師大', u3, 'carol');
@@ -1580,6 +1652,36 @@ describe('room in the lobby', () => {
     }
   });
 
+  it('a lobby write that fails without an Error is handled like any failure', async () => {
+    const guildId = 'guild-lobby-odd-failure';
+    const channelId = 'channel-lobby-odd-failure';
+    const now = Date.now();
+    const { code } = await openRoom(env.DB, { guildId, channelId, hostUserId: 'host-1', now });
+    const stub = env.ROOM.getByName(roomName(guildId, channelId));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, (instance) => {
+        const realEnv = instance.env;
+        const db = {
+          prepare: (sql) => {
+            if (!sql.startsWith('INSERT INTO lobby_rooms')) return realEnv.DB.prepare(sql);
+            return { bind: () => ({ run: () => Promise.reject(undefined) }) };
+          },
+          batch: (statements) => realEnv.DB.batch(statements),
+        };
+        instance.env = new Proxy(realEnv, { get: (target, key) => (key === 'DB' ? db : target[key]) });
+      });
+      const { hostSecret } = await stub.open({ code, guildId, channelId, hostUserId: 'host-1', game: 'universities', now, ...LISTED });
+      expect(hostSecret).toMatch(SECRET);
+      expect(await lobbyState(stub)).toEqual({ lobbyAt: now, dirty: true, alarm: now + LOBBY_REFRESH_MS });
+      expect(errors.mock.calls).toContainEqual(['[room] writing the lobby row failed; it is tried again later', undefined]);
+    } finally {
+      errors.mockRestore();
+      await evictDurableObject(stub);
+      await stub.end('host');
+    }
+  });
+
   it('the alarm is set before the first lobby write', async () => {
     const guildId = 'guild-lobby-gate';
     const channelId = 'channel-lobby-gate';
@@ -1640,6 +1742,8 @@ describe('room in the lobby', () => {
   it('a lobby write stores nothing in the room but its next alarm', async () => {
     const { stub, code } = await openTestRoom('lobby-no-store', 'universities', LISTED);
     try {
+      const storedMeta = () => runInDurableObject(stub, (instance, state) => loadRoom(state.storage.kv).meta);
+      const metaBefore = await storedMeta();
       const before = Date.now();
       const { puts, alarms } = await runInDurableObject(stub, async (instance, state) => {
         instance.lobbyAt = Date.now() - LOBBY_REFRESH_MS - 1000;
@@ -1654,13 +1758,68 @@ describe('room in the lobby', () => {
           setAlarm.mockRestore();
         }
       });
-      // One D1 row and one setAlarm; lobbyAt stays in memory (Ruling P-B27).
+      // One D1 row and one setAlarm. The write's time goes into meta only with the next save of
+      // meta that happens anyway, a chat message or the periodic check (Ruling P-B28).
       expect((await lobbyRow(code)).updated_at).toBeGreaterThanOrEqual(before);
       expect(puts).toEqual([]);
       expect(alarms).toBe(1);
-      const stored = await runInDurableObject(stub, (instance, state) => loadRoom(state.storage.kv).meta);
-      expect(stored).not.toHaveProperty('lobbyAt');
+      expect(await storedMeta()).toEqual(metaBefore);
     } finally {
+      await stub.end('host');
+    }
+  });
+
+  // Ruling P-B28: a room that starts again (hibernation, eviction) reads the last lobby write's
+  // time from meta, so it does not write the lobby at once.
+  it('a reloaded room whose lobby was written lately does not write it at once', async () => {
+    const { stub, code, chat } = await openTestRoom('lobby-reload', 'universities', LISTED);
+    try {
+      // The room has been open for a while and its last lobby write was just now.
+      const lobbyAt = await runInDurableObject(stub, (instance) => {
+        instance.meta.createdAt = Date.now() - 10 * 60_000;
+        instance.lobbyAt = Date.now();
+        return instance.lobbyAt;
+      });
+      // A chat message saves meta, and with it the time of that write.
+      await chat('m1', 'nope');
+      expect((await runInDurableObject(stub, (instance, state) => loadRoom(state.storage.kv).meta)).lobbyAt).toBe(lobbyAt);
+      const written = (await lobbyRow(code)).updated_at;
+
+      await evictDurableObject(stub);
+      await chat('m2', 'nope again');
+      const woken = await lobbyState(stub);
+      expect(woken.lobbyAt).toBe(lobbyAt);
+      expect(woken.alarm).toBeGreaterThan(Date.now());
+      // Even an alarm run now finds no lobby write due.
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect((await lobbyRow(code)).updated_at).toBe(written);
+    } finally {
+      await stub.end('host');
+    }
+  });
+
+  it('a viewer the room closes counts as gone once', async () => {
+    const { stub } = await openTestRoom('lobby-viewer-drop', 'universities', LISTED);
+    const roles = () => runInDurableObject(stub, (instance, state) => state.getWebSockets().map((ws) => ws.deserializeAttachment()?.role));
+    let alarms = null;
+    try {
+      const res = await stub.fetch('https://room/ws', { headers: { Upgrade: 'websocket' } });
+      const ws = res.webSocket;
+      ws.accept({ allowHalfOpen: true }); // it answers the close frame only below
+      ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
+      await waitFor(async () => (await roles()).includes('viewer'));
+      // From here every setAlarm comes from the viewer leaving (#viewersChanged).
+      await runInDurableObject(stub, (instance, state) => {
+        alarms = vi.spyOn(state.storage, 'setAlarm');
+      });
+      ws.send(JSON.stringify({ type: 'cmd', id: 'c1', action: 'guess', text: '臺大' }));
+      await waitFor(() => alarms.mock.calls.length > 0);
+      ws.close(1000, 'bye');
+      // The socket leaves the list once webSocketClose has finished.
+      await waitFor(async () => (await roles()).length === 0);
+      expect(alarms.mock.calls).toHaveLength(1);
+    } finally {
+      alarms?.mockRestore();
       await stub.end('host');
     }
   });
@@ -2253,7 +2412,8 @@ describe('connection limits', () => {
     ws.send(JSON.stringify({ type: 'hello', role: 'viewer' }));
     for (let i = 0; i < CLIENT_MESSAGE_LIMIT; i += 1) ws.send(JSON.stringify({ type: 'resync' }));
     await waitFor(async () => (await readyStates(stub))[0] === WebSocket.CLOSING);
-    expect((await attachments(stub))[0].role).toBe('viewer');
+    // The room closed it, so it no longer counts as a viewer, whatever the browser does later.
+    expect((await attachments(stub))[0].role).toBe('closed');
 
     const errors = vi.spyOn(console, 'error');
     try {
