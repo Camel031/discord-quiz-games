@@ -165,6 +165,47 @@ test('run rejects an unknown or second mode argument without calling Discord', a
   }
 });
 
+test('--vars reads another file', async () => {
+  const defaultPath = scratchVars('DISCORD_APP_ID=1\nDISCORD_TOKEN=default-token\n');
+  const otherPath = scratchVars('DISCORD_APP_ID=9\nDISCORD_TOKEN=other-token\n');
+  const io = capture();
+  const { calls, fetchImpl } = recordingFetch(JSON.stringify(COMMANDS));
+  const code = await run({ args: ['--global', '--vars', otherPath], devVarsPath: defaultPath, fetchImpl, ...io });
+  assert.equal(code, 0, io.lines.err.join('\n'));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, `${API_BASE}/applications/9/commands`);
+  assert.equal(calls[0].init.headers.Authorization, 'Bot other-token');
+  assert.doesNotMatch([...io.lines.out, ...io.lines.err].join('\n'), /other-token|default-token/);
+});
+
+test('--vars works before the mode flag and without one', async () => {
+  const otherPath = scratchVars('DISCORD_APP_ID=9\nDISCORD_TOKEN=other-token\nDISCORD_GUILD_ID=7\n');
+  const { calls, fetchImpl } = recordingFetch(JSON.stringify(COMMANDS));
+  const io = capture();
+  assert.equal(await run({ args: ['--vars', otherPath, '--clear-guild'], fetchImpl, ...io }), 0, io.lines.err.join('\n'));
+  assert.equal(calls[0].url, `${API_BASE}/applications/9/guilds/7/commands`);
+  assert.equal(await run({ args: ['--vars', otherPath], fetchImpl, ...io }), 0, io.lines.err.join('\n'));
+  assert.equal(calls[1].url, `${API_BASE}/applications/9/guilds/7/commands`);
+});
+
+test('--vars needs a path and may appear once', async () => {
+  const devVarsPath = scratchVars('DISCORD_APP_ID=1\nDISCORD_TOKEN=secret-token\nDISCORD_GUILD_ID=3\n');
+  for (const args of [['--vars'], ['--global', '--vars'], ['--vars', '--global'], ['--vars', devVarsPath, '--vars', devVarsPath]]) {
+    const io = capture();
+    const code = await run({ args, devVarsPath, fetchImpl: () => assert.fail('must not fetch'), ...io });
+    assert.equal(code, 1, args.join(' '));
+    assert.match(io.lines.err.join('\n'), /Usage/);
+  }
+});
+
+test('a missing --vars file is reported by name without calling Discord', async () => {
+  const io = capture();
+  const missing = join(tmpdir(), 'no-such-dir', '.dev.vars.production');
+  const code = await run({ args: ['--vars', missing], fetchImpl: () => assert.fail('no fetch'), ...io });
+  assert.equal(code, 1);
+  assert.match(io.lines.err.join('\n'), /\.dev\.vars\.production/);
+});
+
 test('isMainModule matches the entry script through a symlink and rejects other modules', (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'ismain-'));
   const real = join(dir, 'real.mjs');

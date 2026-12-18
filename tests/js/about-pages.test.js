@@ -4,7 +4,7 @@ import { globSync, readFileSync } from 'node:fs';
 
 const PAGES = ['privacy', 'terms', 'credits'];
 const SECTIONS = {
-  privacy: ['operator', 'data', 'visibility', 'retention', 'deletion', 'third-parties', 'changes'],
+  privacy: ['operator', 'data', 'visibility', 'lobby', 'leaderboard', 'retention', 'deletion', 'third-parties', 'changes'],
   terms: ['service', 'rules', 'blocking', 'availability', 'content', 'liability', 'changes', 'contact'],
   credits: ['universities', 'livehouses', 'festivals', 'wristbands'],
 };
@@ -89,6 +89,23 @@ test('the privacy policy names everyone the game pages load from', () => {
     assert.ok(PROVIDERS[host], `add ${host} to the privacy policy and to PROVIDERS`);
     assert.ok(items.some((item) => item.includes(PROVIDERS[host])), `${host}: no item names ${PROVIDERS[host]}`);
   }
+});
+
+test('the privacy policy says what the lobby shows to strangers and how a room leaves it', () => {
+  const text = textOf(section('privacy', 'lobby'));
+  for (const part of ['/settings lobby', '伺服器名稱', '暱稱', '作答', '45 秒']) assert.ok(text.includes(part), part);
+});
+
+test('the privacy policy says who is on the leaderboard and how to leave it', () => {
+  const text = textOf(section('privacy', 'leaderboard'));
+  for (const part of ['/settings leaderboard', '/profile public', '/profile private', '/profile delete', '三位', '100 分', '台灣時間']) {
+    assert.ok(text.includes(part), part);
+  }
+  assert.ok(text.includes('移出'), 'removing the bot keeps the points');
+});
+
+test('the terms forbid alt accounts for the leaderboard', () => {
+  assert.ok(textOf(section('terms', 'rules')).includes('分身'));
 });
 
 test('every game credits its border data', () => {

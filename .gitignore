@@ -8,4 +8,4 @@ scores.before-*.json
 
 node_modules/
 .wrangler/
-.dev.vars
+.dev.vars*

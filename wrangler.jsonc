@@ -41,5 +41,27 @@
   // application's AUD tag) open the admin page; while either is empty, /admin is a 404.
   "vars": { "GATEWAY_SHARDS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
   // Daily at 19:17 UTC (03:17 in Taiwan): the purge of old score flush markers.
-  "triggers": { "crons": ["17 19 * * *"] }
+  "triggers": { "crons": ["17 19 * * *"] },
+  // The production Worker is discord-quiz-games-production. routes, vars, d1_databases and
+  // durable_objects are written out again here: routes is inherited (leaving it out would claim
+  // the beta domain), and the bindings and vars are not inherited. triggers, assets and exports
+  // are inherited. Check with: npx wrangler deploy --env production --dry-run
+  "env": {
+    "production": {
+      "routes": [{ "pattern": "game.camel0311.dev", "custom_domain": true }],
+      // The owner fills ACCESS_TEAM_DOMAIN and ACCESS_AUD in launch checklist step 5.
+      "vars": { "GATEWAY_SHARDS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
+      // database_id is a placeholder until `wrangler d1 create quiz-rooms-prod` (checklist step 3).
+      "d1_databases": [
+        { "binding": "DB", "database_name": "quiz-rooms-prod", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
+      ],
+      "durable_objects": {
+        "bindings": [
+          { "name": "ROOM", "class_name": "RoomDO" },
+          { "name": "GATEWAY", "class_name": "GatewayDO" },
+          { "name": "CONNECTIONS", "class_name": "ConnectionsDO" }
+        ]
+      }
+    }
+  }
 }

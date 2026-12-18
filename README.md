@@ -512,10 +512,10 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 | `/game <game>` | 切換這個頻道房間的遊戲 | 同 `/end` |
 | `/host` | 換一個新的主持人網址，舊的失效 | 同 `/end` |
 | `/rooms` | 列出這個伺服器開著的房間；在自己看不到的頻道的房間只列出數量 | 所有成員 |
-| `/rank [game\|all]` | 公開顯示這個伺服器的排行 | 所有成員 |
+| `/rank [game\|all\|global]` | 公開顯示這個伺服器的排行；`global` 是跨伺服器總榜，只列選擇公開的玩家 | 所有成員 |
 | `/reset <game\|all>` | 清空這個伺服器某個遊戲或全部遊戲的分數 | 有「管理伺服器」權限的成員或管理員；其他人在指令選單裡看不到 |
-| `/settings show`、`/settings host-role [role]` | 顯示這個伺服器的設定；指定或清除可以主持的身分組 | 同 `/reset` |
-| `/profile delete` | 刪除自己在所有伺服器的分數，並把自己的使用者 ID 從所有房間紀錄拿掉 | 所有人；在伺服器或與 bot 的私訊裡都能用 |
+| `/settings show`、`/settings host-role [role]`、`/settings lobby <enabled>`、`/settings leaderboard <enabled>` | 顯示這個伺服器的設定；指定或清除可以主持的身分組；之後開的房間要不要列在公開大廳 `/lobby/`；這個伺服器的分數要不要計入總榜 `/leaderboard/` | 同 `/reset` |
+| `/profile delete`、`/profile public`、`/profile private` | 刪除自己在所有伺服器與總榜的分數，並把自己的使用者 ID 從所有房間紀錄拿掉；上總榜（名稱是當下的 Discord 顯示名稱）；從總榜隱藏，分數保留 | 所有人；在伺服器或與 bot 的私訊裡都能用 |
 | `/help` | 列出指令與遊戲代號 | 所有人；在伺服器或與 bot 的私訊裡都能用 |
 
 指令用 `tools/register_commands.mjs` 註冊，值從 repo 根目錄的 `.dev.vars` 讀：
@@ -523,6 +523,7 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - 沒有參數：註冊在 `DISCORD_GUILD_ID` 的測試伺服器，立刻生效。本機測試與第二階段的檢查用這個。
 - `--global`：註冊成全域指令，每個有 bot 的伺服器都有，不需要 `DISCORD_GUILD_ID`。Discord 的文件沒寫全域指令多久會傳到所有伺服器，註冊後在伺服器裡實際確認。
 - `--clear-guild`：對 `DISCORD_GUILD_ID` 送空的清單，清掉測試伺服器自己的指令。同時有全域與 guild 指令時，選單裡每個指令會出現兩份，所以改成全域之後要清掉。
+- `--vars <路徑>`：改讀另一個 vars 檔，不讀 `.dev.vars`，可以和上面任何一個模式合用。正式 application 的值放在 `.dev.vars.production`（不進版控），例如 `node tools/register_commands.mjs --global --vars .dev.vars.production`。路徑相對於目前的工作目錄。
 
 每個指令都設了 `integration_types: [0]`（只能安裝到伺服器）。`contexts` 是 `[0]`（只在伺服器裡），`/help` 與 `/profile` 是 `[0, 1]`（也能在與 bot 的私訊裡用）。Discord 的文件寫這兩個欄位只適用於全域指令，所以註冊在測試伺服器時會拿掉這兩個欄位，只有 `--global` 會送出。成功時只印出指令名稱，`--clear-guild` 印 `Guild commands cleared`；失敗時印 HTTP status 與 Discord 回應的開頭；參數打錯時印出用法並以 1 結束，不送出任何請求。都不印 token。
 
@@ -539,6 +540,18 @@ node tools/cf_replay.mjs [--base http://127.0.0.1:8787] [--game universities] [-
 - Gateway 觀察：開房間讓 Gateway 連著至少 24 小時，用 `npx wrangler tail --format json` 看 log，並存成檔案（`| Tee-Object -FilePath <路徑>`）。部署之後不要再同時跑本機 Worker 連同一個測試 application，否則 Gateway 會有兩條連線。Gateway 印的 JSON 行有 `connect`、`ready`、`resumed`、`reconnect`、`close` 等 event，另外每次 alarm（約每 15 秒）一行 `{"gateway":<shard>,"received":N,"forwarded":N,"dropped":N}`（沒連線時也會印），不可重連的 close code 印 `[gateway] closed with <code>; not reconnecting`，之後不再有統計行。Gateway 每 5 分鐘對一次帳，問每個頻道的房間是否還開著，拿掉沒有房間的頻道時印 `{"gateway":<shard>,"event":"reconcile","dropped":N,"kept":N}`。每個 shard 每個 UTC 日最多 Identify `floor(300 / shard 數)` 次（Resume 不算），用完時印 `{"gateway":<shard>,"event":"identify-cap","count":N}` 與 `[gateway] daily identify cap reached; waiting until <時間>`，這個 shard 停到下一個 UTC 日才重連。看到這行要擁有者處理，先查是什麼造成反覆 Identify（例如 token 失效或連續的 invalid session）。tail 輸出是多行縮排的 JSON，log 內容在 `logs[].message` 裡，整理方式見 checklist。房間閒置 30 分鐘或存活 12 小時就結束，Gateway 會跟著關閉，所以觀察要保持房間活動或分段進行。24 小時內 Resume 失敗超過 3 次，或斷線後超過 2 分鐘沒接回，就考慮改走設計文件 4.3 的 B（Containers）。
 - `wrangler.jsonc` 的 `observability.enabled` 是 false：Cloudflare 不保存 Workers Logs，log 只能用 `wrangler tail` 即時看（隱私權政策寫明錯誤紀錄不會保存在 Cloudflare）。tail 的存檔裡有伺服器、頻道與訊息的 ID，也可能有連線的 IP 位址，整理完數字就刪除（封測 checklist 第 1 項）。
 - 3b 的 `env.production` 要寫自己的 `routes`，因為 `routes` 會被環境繼承，不寫就會用到測試網域。
+
+## 正式環境
+
+正式環境的網址是 `https://game.camel0311.dev`，Worker 名稱是 `discord-quiz-games-production`，設定在 `wrangler.jsonc` 的 `env.production`。測試環境（最上層的設定）與正式環境是兩個獨立的 Worker，各自有自己的 D1 資料庫（`quiz-rooms` 與 `quiz-rooms-prod`）、Durable Object 與 secret。完整的上線步驟與結果表在 [docs/2026-12-10-public-launch-checklist.md](docs/2026-12-10-public-launch-checklist.md)，這裡只說明設定與要注意的地方。
+
+- `env.production` 要寫出自己的 `routes`、`vars`、`d1_databases` 與 `durable_objects`。`routes` 會從最上層繼承，不寫的話正式 Worker 會去搶測試網域；`vars` 與綁定不會繼承。`triggers`、`assets` 與 `exports` 會繼承，所以每日 03:17 的清理排程兩個環境都有。
+- `database_id` 在 `wrangler d1 create quiz-rooms-prod` 之前是全 0 的占位值；`ACCESS_TEAM_DOMAIN` 與 `ACCESS_AUD` 先留空，擁有者建好正式環境的 Access 之後填入（空的時候 `/admin` 回 404）。
+- 檢查設定：`npx wrangler deploy --env production --dry-run`，不需要登入，只列出綁定。設了 `env` 之後，不加 `--env` 的 `npx wrangler deploy`（測試環境）會印一段要求明確指定環境的警告，部署的仍是最上層的測試環境。
+- 部署順序：先套用 D1 migration（`npx wrangler d1 migrations apply quiz-rooms-prod --env production --remote`），再 `npx wrangler deploy --env production`。先部署的話，資料表還沒建，每一次分數寫入都會失敗。測試環境也一樣：先 `npx wrangler d1 migrations apply quiz-rooms --remote`，再 `npx wrangler deploy`。
+- secret 用 `npx wrangler secret put <名稱> --env production` 分開設定；值在提示出現後自己貼。
+- 指令用 `--global --vars .dev.vars.production` 註冊（見「公開版的 Discord 指令」）；本機的 `.dev.vars.*` 不進版控。
+- 政策網址：`https://game.camel0311.dev/about/privacy` 與 `https://game.camel0311.dev/about/terms`。`/lobby/` 與 `/leaderboard/` 的內容與資料保存，見隱私權政策的「公開大廳」與「跨伺服器總榜」。
 
 ## 管理頁
 
