@@ -40,18 +40,24 @@
   // ACCESS_TEAM_DOMAIN (https://<team>.cloudflareaccess.com) and ACCESS_AUD (the Access
   // application's AUD tag) open the admin page; while either is empty, /admin is a 404.
   "vars": { "GATEWAY_SHARDS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
-  // Daily at 19:17 UTC (03:17 in Taiwan): the purge of old score flush markers.
+  // Daily at 19:17 UTC (03:17 in Taiwan): the purge of old score flush markers and stale lobby rows.
   "triggers": { "crons": ["17 19 * * *"] },
   // The production Worker is discord-quiz-games-production. routes, vars, d1_databases and
   // durable_objects are written out again here: routes is inherited (leaving it out would claim
-  // the beta domain), and the bindings and vars are not inherited. triggers, assets and exports
-  // are inherited. Check with: npx wrangler deploy --env production --dry-run
+  // the beta domain), and the bindings and vars are not inherited. observability is inherited but
+  // written out too, so the production Worker keeps no stored Workers Logs even if the top level
+  // changes. triggers, assets and exports are inherited. Check with:
+  // npx wrangler deploy --env production --dry-run
   "env": {
     "production": {
       "routes": [{ "pattern": "game.camel0311.dev", "custom_domain": true }],
-      // The owner fills ACCESS_TEAM_DOMAIN and ACCESS_AUD in launch checklist step 5.
+      // No stored Workers Logs in production either (Ruling P-B31); wrangler tail still streams them.
+      "observability": { "enabled": false },
+      // The owner fills ACCESS_TEAM_DOMAIN and ACCESS_AUD in the launch checklist, item 6
+      // (Access for the production admin page).
       "vars": { "GATEWAY_SHARDS": "1", "ACCESS_TEAM_DOMAIN": "", "ACCESS_AUD": "" },
-      // database_id is a placeholder until `wrangler d1 create quiz-rooms-prod` (checklist step 3).
+      // database_id is a placeholder until `wrangler d1 create quiz-rooms-prod` (launch checklist,
+      // item 4: the database, secrets and first deploy).
       "d1_databases": [
         { "binding": "DB", "database_name": "quiz-rooms-prod", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }
       ],
